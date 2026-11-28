@@ -166,6 +166,8 @@ export class Krtuworks {
   private readonly positions: PositionSampler;
   private readonly fetchFn: typeof fetch;
   private optedOut = false;
+  /** Bumped by each read, set and player change: a read that is overtaken leaves the choice alone. */
+  private optOutTurn = 0;
   private experiments = new Map<string, unknown>();
   /** Set by `shutdown`: nothing opens again afterwards (a late sign-in answer included). */
   private stopped = false;
@@ -324,6 +326,7 @@ export class Krtuworks {
     this.presence.forget();
     this.licences.forget();
     this.experiments = new Map();
+    this.optOutTurn += 1;
     this.optedOut = false;
   }
 
@@ -538,9 +541,12 @@ export class Krtuworks {
   }
 
   async setTelemetryOptOut(optedOut: boolean): Promise<void> {
+    const key = this.optOutKey();
     await this.api.player('/v1/me/telemetry-opt-out', { method: 'PUT', json: { optedOut } });
-    this.optedOut = optedOut;
-    await this.store.set(this.optOutKey(), optedOut);
+    this.optOutTurn += 1;
+    // The choice is the player's who made it: one who signed in meanwhile keeps their own.
+    if (this.optOutKey() === key) this.optedOut = optedOut;
+    await this.store.set(key, optedOut);
   }
 
   private optOutKey(): string {
@@ -549,12 +555,16 @@ export class Krtuworks {
 
   private async readOptOut(): Promise<void> {
     const key = this.optOutKey();
+    const turn = (this.optOutTurn += 1);
+    // Another player came in, the choice was set, or a newer read started while this one waited: it is not theirs.
+    const current = () => this.optOutKey() === key && this.optOutTurn === turn;
+    const kept = await this.store.get<boolean>(key);
+    if (!current()) return;
     // A player with nothing kept on this device is on until the server says otherwise.
-    this.optedOut = (await this.store.get<boolean>(key)) ?? false;
+    this.optedOut = kept ?? false;
     if (!this.identity.player) return;
     const answer = await this.api.player('/v1/me/telemetry-opt-out');
-    // Another player came in while the answer was on its way: it is not theirs.
-    if (this.optOutKey() !== key) return;
+    if (!current()) return;
     this.optedOut = answer.json?.optedOut === true;
     await this.store.set(key, this.optedOut);
   }

@@ -619,6 +619,63 @@ test("a sign-out's late steps leave a sign-in made meanwhile alone: the notice i
   }
 });
 
+test("a statistics choice read from the device that comes back late is not applied over a newer player or a newer choice (control: with nothing in between it is applied)", async () => {
+  const A = 'pw_guest_aaaaaaaaaaaa';
+  const B = 'pw_acct_bbbbbbbbbbbb';
+  for (const order of ['other', 'set', 'alone'] as const) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    configRoute(server, {});
+    acceptEvents(server, []);
+    server.on('GET', '/v1/me/telemetry-opt-out', (call) => ({ json: { optedOut: subjectOf(call.headers.get('authorization')) === B, updatedAt: null } }));
+    server.on('PUT', '/v1/me/telemetry-opt-out', () => ({ json: { optedOut: true, updatedAt: new Date().toISOString() } }));
+    server.on('POST', '/oidc/token/revocation', () => ({ status: 200 }));
+    // The device read of A's choice is held; it answers with what was kept when it was asked.
+    const inner = memoryStore();
+    let hold = false;
+    let held = 0;
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    const store = {
+      ...inner,
+      async get<T>(key: string): Promise<T | undefined> {
+        const value = await inner.get<T>(key);
+        if (hold && key.endsWith(`:optout:${A}`)) {
+          hold = false;
+          held += 1;
+          await released;
+        }
+        return value;
+      },
+    };
+    const krtu = await Krtuworks.initialize(options(server, { store }));
+    await krtu.signInAsGuest(GUEST);
+    await krtu.ready();
+    assert.equal(krtu.track('button', { name: 'a' }), true, `${order}: A has statistics on`);
+    hold = true;
+    const late = krtu.getTelemetryOptOut();
+    while (held === 0) await new Promise((r) => setTimeout(r, 5));
+    if (order === 'other') {
+      await krtu.signOut();
+      const q = new URL(await krtu.signInUrl()).searchParams;
+      server.on('POST', '/oidc/token', () => ({ json: tokenAnswer(B, { nonce: q.get('nonce') }) }));
+      await krtu.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
+      await krtu.ready();
+      assert.equal(krtu.track('button', { name: 'b' }), false, "other: B's choice is loaded");
+    }
+    if (order === 'set') await krtu.setTelemetryOptOut(true);
+    release();
+    await late;
+    if (order === 'other') {
+      assert.equal(krtu.player?.subject, B, 'other: B plays');
+      assert.equal(krtu.track('button', { name: 'x' }), false, "other: B's choice holds");
+    }
+    if (order === 'set') assert.equal(krtu.track('button', { name: 'x' }), false, 'set: the newer choice holds');
+    if (order === 'alone') assert.equal(krtu.track('button', { name: 'x' }), true, 'alone: the read is applied');
+    await krtu.shutdown();
+  }
+});
+
 test('an A/B answer that arrives after the player changed is not kept for the new player', async () => {
   const B = 'pw_other_bbbbbbbbbbbb';
   const server = new FakeServer();
