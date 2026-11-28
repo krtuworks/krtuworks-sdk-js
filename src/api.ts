@@ -24,6 +24,9 @@ export interface PlayerCall {
 
 const contextChanged = (): KrtuworksError => new KrtuworksError('context_changed', 'The player changed while the call ran; it was dropped.');
 
+/** 401 codes that a forced token refresh can cure. */
+const REFRESHABLE: ReadonlySet<string> = new Set(['token_expired', 'token_revoked', 'invalid_token']);
+
 /** The player's calls to the server (`/v1`, Bearer + X-Krtu-Build). */
 export class Api {
   constructor(
@@ -50,7 +53,7 @@ export class Api {
    * A player's call, for `call.owner` (or whoever plays now). Every attempt sends only with a token of that
    * player: when the token in hand is another one's (the player changed while it was fetched, or before
    * the retry after a 401), nothing is sent (`context_changed`). An expired or revoked token is refreshed
-   * once and the call made again; a merged or deleted account is reported to the identity; an answer that arrives
+   * once and the call made again; a merged or deleted account is reported to the identity, from the retried answer too; an answer that arrives
    * after the player changed is dropped too, so it can never land in another player's state.
    */
   async player(path: string, call: PlayerCall = {}): Promise<Answer> {
@@ -58,17 +61,24 @@ export class Api {
     const owner = call.owner ?? this.identity.player?.subject ?? null;
     if (!owner) throw new KrtuworksError('signed_out', 'No player is signed in.');
     let answer = await this.attempt(path, call, false, owner);
-    if (answer.status === 401) {
-      const err = errorOf(answer);
-      if (err.code === 'account_merged') await this.identity.markMerged(owner, typeof err.details.mergedInto === 'string' ? err.details.mergedInto : null);
-      if (err.code === 'account_deleted') await this.identity.markDeleted(owner);
-      if (err.code === 'token_expired' || err.code === 'token_revoked' || err.code === 'invalid_token') answer = await this.attempt(path, call, true, owner);
+    await this.reportAccountEnd(answer, owner);
+    if (answer.status === 401 && REFRESHABLE.has(errorOf(answer).code)) {
+      answer = await this.attempt(path, call, true, owner);
+      await this.reportAccountEnd(answer, owner);
     }
     if (this.identity.generation !== generation) throw contextChanged();
     if (answer.status === 409 && errorOf(answer).code === 'account_merging') this.identity.noteMerging(true);
     else if (answer.status >= 200 && answer.status < 300) this.identity.noteMerging(false);
     if ((answer.status >= 300 || answer.status < 200) && !call.accept?.includes(answer.status)) throw errorOf(answer);
     return answer;
+  }
+
+  /** A merged or deleted account named by a 401 is told to the identity, for the first answer and the one after the refresh alike. */
+  private async reportAccountEnd(answer: Answer, owner: string): Promise<void> {
+    if (answer.status !== 401) return;
+    const err = errorOf(answer);
+    if (err.code === 'account_merged') await this.identity.markMerged(owner, typeof err.details.mergedInto === 'string' ? err.details.mergedInto : null);
+    if (err.code === 'account_deleted') await this.identity.markDeleted(owner);
   }
 
   private async attempt(path: string, call: PlayerCall, forceRefresh: boolean, owner: string): Promise<Answer> {

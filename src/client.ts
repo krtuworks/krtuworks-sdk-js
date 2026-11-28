@@ -261,7 +261,7 @@ export class Krtuworks {
     return this.identity.signInAsGuest(input);
   }
 
-  /** The Krtuworks ID sign-in address (a guest playing here is carried along unless `carryGuest: false`). */
+  /** The Krtuworks ID sign-in address (a guest playing here is carried along unless `carryGuest: false`; if the guest cannot be carried, it throws `guest_carry_failed` and nothing starts). */
   async signInUrl(options: { redirectUri?: string; carryGuest?: boolean } = {}): Promise<string> {
     return this.identity.beginSignIn(options);
   }

@@ -550,3 +550,13 @@ test('a session open still on its way when the SDK shuts down does not come back
     }
   }
 });
+
+test('without a store and without IndexedDB, creating the client fails with store_required (control: an explicit memoryStore() works)', async () => {
+  const server = new FakeServer();
+  guestRoutes(server);
+  const { store: _omitted, ...bare } = options(server);
+  await assert.rejects(Krtuworks.initialize(bare), (e: unknown) => isKrtuworksError(e, 'store_required'));
+  const krtu = await Krtuworks.initialize({ ...bare, store: memoryStore() });
+  assert.equal(krtu.player, null);
+  await krtu.shutdown();
+});

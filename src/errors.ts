@@ -19,6 +19,8 @@ export const WAITING_BACKOFF_MS = 15 * 60_000;
  *   - context_changed: the account or environment changed while the call ran; its answer was dropped
  *   - signed_out: the call needs a player and none is signed in
  *   - switched_off: the owner switched this build off (`message` says why)
+ *   - guest_carry_failed: the sign-in did not start because the playing guest could not be carried along (`cause` has the reason)
+ *   - store_required: no `store` was given and there is no IndexedDB to default to
  */
 export class KrtuworksError extends Error {
   /** HTTP status; 0 when nothing came back. */
@@ -34,8 +36,8 @@ export class KrtuworksError extends Error {
    */
   authLayer = false;
 
-  constructor(code: string, message: string, status = 0, retryAfter: number | null = null, details: Record<string, unknown> = {}) {
-    super(message);
+  constructor(code: string, message: string, status = 0, retryAfter: number | null = null, details: Record<string, unknown> = {}, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'KrtuworksError';
     this.code = code;
     this.status = status;

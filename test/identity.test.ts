@@ -230,3 +230,42 @@ test('signing in to another account leaves the guest waiting for the merge check
   await identity.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
   assert.deepEqual(await identity.waitingOwners(), ['pw_guest_aaaaaaaaaaaa']);
 });
+
+test('a sign-out while the guest proof is awaited wins: the slow sign-in does not start (control: without the sign-out it starts)', async () => {
+  const server = new FakeServer();
+  guestRoutes(server);
+  const { identity, store } = identityOn(server);
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  server.on('POST', '/oidc/device-key/challenge', async () => {
+    await held;
+    return { json: { nonce: 'n'.repeat(43), expires_in: 60 } };
+  });
+  const slow = identity.beginSignIn();
+  await new Promise((r) => setTimeout(r, 20));
+  await identity.signOut();
+  const afterSignOut = (await identity.meta()).epoch;
+  release();
+  await assert.rejects(slow, (e: unknown) => isKrtuworksError(e, 'context_changed'));
+  assert.equal((await identity.meta()).epoch, afterSignOut, 'the sign-out stays the latest decision');
+  assert.deepEqual(await store.keys('krtu:buried.test.web:signin:'), [], 'no pending sign-in was kept');
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  const q = new URL(await identity.beginSignIn()).searchParams;
+  assert.ok(q.get('krtu_guest'), 'control: with no change meanwhile the sign-in starts and carries the guest');
+});
+
+test('a guest that cannot be carried stops the sign-in: nothing is stored, no address (control: carryGuest false goes on without the guest)', async () => {
+  const server = new FakeServer();
+  guestRoutes(server);
+  const { identity, store } = identityOn(server);
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  const epoch = (await identity.meta()).epoch;
+  server.on('POST', '/oidc/device-key/challenge', () => ({ status: 503, json: { error: 'temporarily_unavailable' } }));
+  await assert.rejects(identity.beginSignIn(), (e: unknown) => isKrtuworksError(e, 'guest_carry_failed') && (e as Error).cause instanceof Error);
+  assert.equal((await identity.meta()).epoch, epoch, 'the epoch did not move');
+  assert.deepEqual(await store.keys('krtu:buried.test.web:signin:'), [], 'no pending sign-in was kept');
+  const q = new URL(await identity.beginSignIn({ carryGuest: false })).searchParams;
+  assert.equal(q.get('krtu_guest'), null);
+  assert.equal((await store.keys('krtu:buried.test.web:signin:')).length, 1);
+});

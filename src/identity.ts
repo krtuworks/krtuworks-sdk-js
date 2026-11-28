@@ -447,12 +447,30 @@ export class Identity {
    * The address to send the player to. A guest playing on this device is carried along (`krtu_guest`):
    * a new Krtuworks ID made there IS this guest, and signing in to an existing one folds the guest into
    * it. Starting a sign-in bumps the epoch, so a guest still being made in the background is not used.
+   * When the guest's proof cannot be made (offline, refused) the sign-in does not start: it throws
+   * `guest_carry_failed`, so the game can try again or sign in on purpose with `carryGuest: false`.
    */
   async beginSignIn(options: { redirectUri?: string; carryGuest?: boolean } = {}): Promise<string> {
     const redirectUri = options.redirectUri ?? this.ctx.opts.redirectUri;
     if (!redirectUri) throw new TypeError('redirectUri is needed: one of the client\'s registered redirect addresses');
+    // The epoch this sign-in starts from: a sign-out or another sign-in while the guest's proof is made
+    // moves it, and then this one must not start (it would come after the later decision).
+    const seen = (await this.meta()).epoch;
+    let guestProof: string | null = null;
+    if (this.tokens?.kind === 'guest' && options.carryGuest !== false) {
+      const key = await this.ctx.store.get<StoredKey>(this.key('deviceKey'));
+      if (key?.known) {
+        try {
+          guestProof = await this.proofWith(key, 'promote');
+        } catch (err) {
+          // Going on without the guest would leave its progress behind: the sign-in does not start.
+          throw new KrtuworksError('guest_carry_failed', 'The guest could not be carried into the sign-in (offline or refused). Try again, or sign in on purpose with carryGuest: false.', 0, null, {}, err);
+        }
+      }
+    }
     const epoch = await withLock(this.lockName, async () => {
       const meta = await this.meta();
+      if (meta.epoch !== seen) throw new KrtuworksError('context_changed', 'The player signed out or another sign-in started meanwhile; this one was not started.');
       meta.epoch += 1;
       await this.saveMeta(meta);
       return meta.epoch;
@@ -474,16 +492,7 @@ export class Identity {
       state,
       nonce,
     });
-    if (this.tokens?.kind === 'guest' && options.carryGuest !== false) {
-      const key = await this.ctx.store.get<StoredKey>(this.key('deviceKey'));
-      if (key?.known) {
-        try {
-          params.set('krtu_guest', await this.proofWith(key, 'promote'));
-        } catch {
-          // offline or refused: the sign-in goes on without the guest
-        }
-      }
-    }
+    if (guestProof) params.set('krtu_guest', guestProof);
     const pending: PendingSignIn = { verifier, nonce, redirectUri, epoch, startedAt: Date.now() };
     await this.ctx.store.set(this.key(`signin:${state}`), pending);
     await this.sweepSignIns();

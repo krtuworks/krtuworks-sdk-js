@@ -15,6 +15,10 @@ await krtu.signInAsGuest({ birthDate: '2000-01-31' });
 krtu.track('screen_view', { screen: 'menu' });
 ```
 
+Outside a browser (Node, React Native, Electron's main process) there is no IndexedDB, so `initialize` needs a persistent `store` of your own (`get`, `set`, `delete`, `keys`; values are structured-cloneable) and fails with `store_required` without one. `memoryStore()` is exported for tests: it keeps nothing after the process ends, so a guest made with it is lost.
+
+`signIn()` and `signInUrl()` carry a guest who is playing into the sign-in. If the guest cannot be carried (offline, refused), they throw `guest_carry_failed` and nothing starts: try again, or sign in on purpose with `carryGuest: false` and leave the guest's progress behind.
+
 Ready-made screens for the age question, the sign-in button, the account chip and save conflicts:
 
 ```ts

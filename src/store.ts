@@ -1,3 +1,5 @@
+import { KrtuworksError } from './errors.js';
+
 /**
  * Where the SDK keeps what must outlive the page: tokens, the device key, queued events, progress and
  * uploads. Values are structured-cloneable (plain objects, Uint8Array, CryptoKey): the device's private
@@ -67,7 +69,13 @@ export function indexedDbStore(name = 'krtuworks-sdk'): KrtuStore {
   };
 }
 
-/** IndexedDB where there is one, otherwise this process's memory. */
+/**
+ * IndexedDB where there is one. Anywhere else (Node, React Native …) there is no default: the guest's
+ * device key, tokens and queued data must outlive the process, so the app passes its own `store`.
+ */
 export function defaultStore(): KrtuStore {
-  return typeof indexedDB === 'undefined' ? memoryStore() : indexedDbStore();
+  if (typeof indexedDB === 'undefined') {
+    throw new KrtuworksError('store_required', 'There is no IndexedDB here: pass a persistent `store` to initialize (memoryStore() keeps nothing after the process ends).');
+  }
+  return indexedDbStore();
 }

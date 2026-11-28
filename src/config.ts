@@ -73,6 +73,7 @@ export interface KrtuworksOptions {
   clientId?: string;
   /** Where the sign-in comes back: one of the web client's registered redirect addresses. */
   redirectUri?: string;
+  /** Where tokens, the device key and queued data are kept. Default: IndexedDB; without IndexedDB (Node, React Native) it is required (`store_required`). */
   store?: KrtuStore;
   fetch?: typeof fetch;
   device?: DeviceInfo;
