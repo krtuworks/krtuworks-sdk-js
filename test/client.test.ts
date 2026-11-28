@@ -492,6 +492,58 @@ test("another player does not inherit the last player's A/B values or statistics
   await krtu.shutdown();
 });
 
+test("a sign-out started for one sign-in leaves a sign-in made while the queue was being sent, of another player or the same one (controls: signing in after it ends stays; a refresh meanwhile is the same sign-in and is signed out)", async () => {
+  const A = 'pw_guest_aaaaaaaaaaaa';
+  const B = 'pw_acct_bbbbbbbbbbbb';
+  for (const order of ['other', 'same', 'after', 'refresh'] as const) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    configRoute(server, {});
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    server.on('POST', '/v1/events', async (call) => {
+      if (order !== 'after') await held;
+      const body = JSON.parse(new TextDecoder().decode(call.raw));
+      return { json: { batchId: body.batchId, accepted: body.events.map((e: { id: string }) => e.id), duplicate: [], rejected: [], retry: [], telemetry: true } };
+    });
+    server.on('GET', '/v1/me/telemetry-opt-out', () => ({ json: { optedOut: false, updatedAt: null } }));
+    const revoked: string[] = [];
+    server.on('POST', '/oidc/token/revocation', (call) => {
+      revoked.push(call.form!.get('token')!);
+      return { status: 200 };
+    });
+    const krtu = await Krtuworks.initialize(options(server));
+    await krtu.signInAsGuest(GUEST);
+    await krtu.ready();
+    krtu.track('screen_view', { screen: 'menu' });
+    let newRefresh: unknown = null;
+    const signIn = async (sub: string) => {
+      const q = new URL(await krtu.signInUrl()).searchParams;
+      const answer = tokenAnswer(sub, { nonce: q.get('nonce') });
+      newRefresh = answer.refresh_token;
+      server.on('POST', '/oidc/token', () => ({ json: answer }));
+      await krtu.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
+    };
+    const out = krtu.signOut();
+    if (order === 'after') {
+      await out;
+      await signIn(B);
+    } else {
+      while (server.count('POST', '/v1/events') === 0) await new Promise((r) => setTimeout(r, 5));
+      if (order === 'other') await signIn(B);
+      if (order === 'same') await signIn(A);
+      if (order === 'refresh') await (krtu as unknown as { identity: { accessToken(force: boolean): Promise<string> } }).identity.accessToken(true);
+      release();
+      await out;
+    }
+    const expected = order === 'other' || order === 'after' ? B : order === 'same' ? A : undefined;
+    assert.equal(krtu.player?.subject, expected, `${order}: who is signed in`);
+    assert.equal(revoked.length, 1, `${order}: one revocation`);
+    if (order === 'other' || order === 'same') assert.notEqual(revoked[0], newRefresh, `${order}: the new sign-in's token is not revoked`);
+    await krtu.shutdown();
+  }
+});
+
 test('an A/B answer that arrives after the player changed is not kept for the new player', async () => {
   const B = 'pw_other_bbbbbbbbbbbb';
   const server = new FakeServer();

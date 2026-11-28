@@ -280,10 +280,15 @@ export class Krtuworks {
     return this.identity.completeSignIn(url);
   }
 
+  /**
+   * Sends what is queued, ends the session and forgets the player. Whom it signs out is fixed when it
+   * starts: a player who signs in while the queue is being sent stays signed in, with their session.
+   */
   async signOut(): Promise<void> {
+    const ticket = await this.identity.beginSignOut();
     await this.flush().catch(() => undefined);
-    await this.sessions.end();
-    await this.identity.signOut();
+    if (this.sessionOwner === ticket.subject) await this.sessions.end();
+    await this.identity.finishSignOut(ticket);
   }
 
   private identityChanged(change: IdentityChange): void {

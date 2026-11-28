@@ -2,7 +2,7 @@ import type { Clock } from './clock.js';
 import { CURRENT_TERMS, DEV_RESOURCE, GUEST_SCOPE, PLAYER_SCOPE, type ResolvedOptions } from './config.js';
 import { createDeviceKey, signProof, type DeviceKey, type ProofPurpose } from './deviceKey.js';
 import { KrtuworksError, isKrtuworksError } from './errors.js';
-import { base64Url, randomToken, sha256 } from './ids.js';
+import { base64Url, randomToken, sha256, uuidV4 } from './ids.js';
 import { jwtClaims } from './jwt.js';
 import { withLock } from './locks.js';
 import type { KrtuStore } from './store.js';
@@ -22,6 +22,15 @@ interface StoredTokens extends Player {
   accessToken: string;
   /** Milliseconds on the server's clock. */
   accessExpiresAt: number;
+  refreshToken: string | null;
+  /** Made at each sign-in and kept by its refreshes: tells a new sign-in of the same player from a refresh. */
+  signIn?: string;
+}
+
+/** Whom a sign-out is for, taken when it starts: the player then, that sign-in, and its refresh token. */
+export interface SignOutTicket {
+  subject: string | null;
+  signIn: string | null;
   refreshToken: string | null;
 }
 
@@ -197,7 +206,8 @@ export class Identity {
     return send(this.ctx.fetch, this.ctx.clock, `${this.ctx.opts.idOrigin}/oidc/token`, { method: 'POST', headers, body });
   }
 
-  private tokensFrom(json: Record<string, unknown> | null, kind: PlayerKind, previous: StoredTokens | null): StoredTokens {
+  /** `renewal`: the same sign-in going on (a refresh), which keeps its `signIn`; anything else is a new sign-in. */
+  private tokensFrom(json: Record<string, unknown> | null, kind: PlayerKind, previous: StoredTokens | null, renewal = false): StoredTokens {
     const access = json?.access_token;
     if (typeof access !== 'string') throw new KrtuworksError('invalid_response', 'The token answer carries no access token.');
     const claims = jwtClaims(access);
@@ -214,6 +224,8 @@ export class Identity {
       accessToken: access,
       accessExpiresAt: exp,
       refreshToken: typeof json?.refresh_token === 'string' ? json.refresh_token : sameSubject ? previous!.refreshToken : null,
+      // A refresh keeps the sign-in as it is, also one stored before sign-ins were marked (none).
+      signIn: renewal && sameSubject ? previous!.signIn : uuidV4(),
     };
   }
 
@@ -249,7 +261,7 @@ export class Identity {
       }
       const answer = await this.token({ grant_type: 'refresh_token', refresh_token: stored.refreshToken, resource: DEV_RESOURCE });
       if (answer.status === 200) {
-        const next = this.tokensFrom(answer.json, stored.kind, stored);
+        const next = this.tokensFrom(answer.json, stored.kind, stored, true);
         await this.adopt(next);
         return next;
       }
@@ -375,7 +387,9 @@ export class Identity {
   /** A guest whose refresh token is gone signs in again with its key; under the identity lock. */
   private async guestAgain(stored: StoredTokens): Promise<StoredTokens> {
     try {
-      const { tokens } = await this.deviceKeyGrant(null);
+      const { tokens: fresh } = await this.deviceKeyGrant(null);
+      // The guest signing in again with its key in place of a refresh: the same sign-in goes on.
+      const tokens = fresh.subject === stored.subject ? { ...fresh, signIn: stored.signIn } : fresh;
       await this.adopt(tokens);
       return tokens;
     } catch (err) {
@@ -562,19 +576,43 @@ export class Identity {
 
   /** Forgets the player on this device (a guest's key stays: signing in as the guest again reaches it). */
   async signOut(): Promise<void> {
-    const refreshToken = await withLock(this.lockName, async () => {
+    await this.finishSignOut(await this.beginSignOut());
+  }
+
+  /**
+   * The first half of a sign-out, before the caller's own work (sending the queue, ending the session):
+   * sign-ins and guests started before it are stopped now, and it names the player it is for.
+   */
+  async beginSignOut(): Promise<SignOutTicket> {
+    return withLock(this.lockName, async () => {
       const meta = await this.meta();
       meta.epoch += 1;
       meta.guestRequest = null;
       await this.saveMeta(meta);
       const stored = (await this.ctx.store.get<StoredTokens>(this.key('tokens'))) ?? null;
-      await this.adopt(null);
-      return stored?.refreshToken ?? null;
+      return { subject: stored?.subject ?? null, signIn: stored?.signIn ?? null, refreshToken: stored?.refreshToken ?? null };
     });
-    if (refreshToken) {
-      const { body, headers } = form({ client_id: this.ctx.opts.clientId, token: refreshToken, token_type_hint: 'refresh_token' });
+  }
+
+  /**
+   * The second half: forgets the player the sign-out was started for. A player who signed in while the
+   * caller was busy stays signed in; the old player's token is revoked either way.
+   */
+  async finishSignOut(ticket: SignOutTicket): Promise<void> {
+    const outcome = await withLock(this.lockName, async () => {
+      const stored = (await this.ctx.store.get<StoredTokens>(this.key('tokens'))) ?? null;
+      // A sign-in made while the caller was busy, of another player or of the same one, stays.
+      if ((stored?.subject ?? null) !== ticket.subject || (stored?.signIn ?? null) !== ticket.signIn) {
+        return { cleared: false, refreshToken: ticket.refreshToken };
+      }
+      await this.adopt(null);
+      // The same player may have refreshed meanwhile: the token to revoke is the one held now.
+      return { cleared: true, refreshToken: stored?.refreshToken ?? null };
+    });
+    if (outcome.refreshToken) {
+      const { body, headers } = form({ client_id: this.ctx.opts.clientId, token: outcome.refreshToken, token_type_hint: 'refresh_token' });
       await send(this.ctx.fetch, this.ctx.clock, `${this.ctx.opts.idOrigin}/oidc/token/revocation`, { method: 'POST', headers, body }).catch(() => undefined);
     }
-    this.emit({ type: 'signed_out', reason: 'signed_out' });
+    if (outcome.cleared) this.emit({ type: 'signed_out', reason: 'signed_out' });
   }
 }
