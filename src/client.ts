@@ -287,8 +287,14 @@ export class Krtuworks {
   async signOut(): Promise<void> {
     const ticket = await this.identity.beginSignOut();
     await this.flush().catch(() => undefined);
-    if (this.sessionOwner === ticket.subject) await this.sessions.end();
-    await this.identity.finishSignOut(ticket);
+    // A new sign-in of the same player keeps the session going: only the sign-in the sign-out is for ends it.
+    const ended = this.sessionOwner === ticket.subject && this.identity.holds(ticket);
+    if (ended) await this.sessions.end();
+    const signedOut = await this.identity.finishSignOut(ticket);
+    // The player signed in again in another tab while this one ended the session: it plays on, with a session.
+    if (ended && !signedOut && !this.stopped && this.identity.player?.subject === ticket.subject && !this.sessions.session && this.options.sessions && this.config.moduleOn('sessions')) {
+      void this.sessions.start();
+    }
   }
 
   private identityChanged(change: IdentityChange): void {

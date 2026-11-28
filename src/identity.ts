@@ -579,6 +579,11 @@ export class Identity {
     await this.finishSignOut(await this.beginSignOut());
   }
 
+  /** The sign-in a sign-out was started for is still the one this instance plays with. */
+  holds(ticket: SignOutTicket): boolean {
+    return (this.tokens?.subject ?? null) === ticket.subject && (this.tokens?.signIn ?? null) === ticket.signIn;
+  }
+
   /**
    * The first half of a sign-out, before the caller's own work (sending the queue, ending the session):
    * sign-ins and guests started before it are stopped now, and it names the player it is for.
@@ -596,9 +601,9 @@ export class Identity {
 
   /**
    * The second half: forgets the player the sign-out was started for. A player who signed in while the
-   * caller was busy stays signed in; the old player's token is revoked either way.
+   * caller was busy stays signed in; the old player's token is revoked either way. Says whether it signed out.
    */
-  async finishSignOut(ticket: SignOutTicket): Promise<void> {
+  async finishSignOut(ticket: SignOutTicket): Promise<boolean> {
     const outcome = await withLock(this.lockName, async () => {
       const stored = (await this.ctx.store.get<StoredTokens>(this.key('tokens'))) ?? null;
       // A sign-in made while the caller was busy, of another player or of the same one, stays.
@@ -606,6 +611,8 @@ export class Identity {
         return { cleared: false, refreshToken: ticket.refreshToken };
       }
       await this.adopt(null);
+      // Told under the lock: a sign-in waiting for it is told after, so a late notice never follows a newer sign-in.
+      this.emit({ type: 'signed_out', reason: 'signed_out' });
       // The same player may have refreshed meanwhile: the token to revoke is the one held now.
       return { cleared: true, refreshToken: stored?.refreshToken ?? null };
     });
@@ -613,6 +620,6 @@ export class Identity {
       const { body, headers } = form({ client_id: this.ctx.opts.clientId, token: outcome.refreshToken, token_type_hint: 'refresh_token' });
       await send(this.ctx.fetch, this.ctx.clock, `${this.ctx.opts.idOrigin}/oidc/token/revocation`, { method: 'POST', headers, body }).catch(() => undefined);
     }
-    if (outcome.cleared) this.emit({ type: 'signed_out', reason: 'signed_out' });
+    return outcome.cleared;
   }
 }

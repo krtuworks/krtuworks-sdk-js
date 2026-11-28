@@ -544,6 +544,81 @@ test("a sign-out started for one sign-in leaves a sign-in made while the queue w
   }
 });
 
+const subjectOf = (authorization: string | null): unknown => JSON.parse(Buffer.from((authorization ?? '').split('.')[1] ?? '', 'base64url').toString() || '{}').sub;
+
+test("a sign-out's late steps leave a sign-in made meanwhile alone: the notice is not told after it, and a new sign-in of the same player keeps its session (control: a sign-out with nothing in between ends the session and tells signed_out)", async () => {
+  const A = 'pw_guest_aaaaaaaaaaaa';
+  const B = 'pw_acct_bbbbbbbbbbbb';
+  for (const order of ['other', 'same', 'alone'] as const) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    configRoute(server, {});
+    let releaseEvents!: () => void;
+    const eventsHeld = new Promise<void>((r) => (releaseEvents = r));
+    server.on('POST', '/v1/events', async (call) => {
+      if (order === 'same') await eventsHeld;
+      const body = JSON.parse(new TextDecoder().decode(call.raw));
+      return { json: { batchId: body.batchId, accepted: body.events.map((e: { id: string }) => e.id), duplicate: [], rejected: [], retry: [], telemetry: true } };
+    });
+    // The player who signs in meanwhile (B) turned statistics off; A has them on, so A's sign-out has a queue to send.
+    server.on('GET', '/v1/me/telemetry-opt-out', (call) => ({ json: { optedOut: subjectOf(call.headers.get('authorization')) === B, updatedAt: null } }));
+    server.on('POST', '/v1/sessions', () => ({
+      status: 201,
+      json: { session: { id: 'ses_aaaaaaaaaaaaaaaaaaaa', startedAt: new Date().toISOString() }, heartbeatSeconds: 60, serverTime: new Date().toISOString() },
+    }));
+    server.on('POST', '/v1/sessions/ses_aaaaaaaaaaaaaaaaaaaa/end', () => ({ json: { ended: true } }));
+    let releaseRevocation!: () => void;
+    const revocationHeld = new Promise<void>((r) => (releaseRevocation = r));
+    server.on('POST', '/oidc/token/revocation', async () => {
+      if (order === 'other') await revocationHeld;
+      return { status: 200 };
+    });
+    const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
+    const told: string[] = [];
+    krtu.onIdentityChange((change) => told.push(change.type));
+    await krtu.signInAsGuest(GUEST);
+    await krtu.ready();
+    krtu.track('screen_view', { screen: 'menu' });
+    const signIn = async (sub: string) => {
+      const q = new URL(await krtu.signInUrl()).searchParams;
+      server.on('POST', '/oidc/token', () => ({ json: tokenAnswer(sub, { nonce: q.get('nonce') }) }));
+      await krtu.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
+    };
+    const session = () => (krtu as unknown as { sessions: { session: unknown } }).sessions.session;
+    const out = krtu.signOut();
+    if (order === 'other') {
+      while (server.count('POST', '/oidc/token/revocation') === 0) await new Promise((r) => setTimeout(r, 5));
+      await signIn(B);
+      await krtu.ready();
+      assert.ok(session(), "other: B's session is open before A's sign-out finishes");
+      told.length = 0;
+      releaseRevocation();
+    }
+    if (order === 'same') {
+      while (server.count('POST', '/v1/events') === 0) await new Promise((r) => setTimeout(r, 5));
+      await signIn(A);
+      told.length = 0;
+      releaseEvents();
+    }
+    await out;
+    // A's queue was still on its way when A signed in again: that sign-in settles once it is sent.
+    await krtu.ready();
+    if (order === 'alone') {
+      assert.equal(krtu.player, null, 'alone: signed out');
+      assert.deepEqual(told.slice(-1), ['signed_out'], 'alone: signed_out told');
+      assert.equal(session(), null, 'alone: the session ended');
+      assert.equal(server.count('POST', '/v1/sessions/ses_aaaaaaaaaaaaaaaaaaaa/end'), 1, 'alone: ended at the server');
+    } else {
+      assert.equal(krtu.player?.subject, order === 'other' ? B : A, `${order}: still signed in`);
+      assert.deepEqual(told, [], `${order}: nothing told after the sign-in`);
+      assert.ok(session(), `${order}: the session is open`);
+      if (order === 'other') assert.equal(krtu.track('button', { name: 'x' }), false, "other: B's statistics choice holds");
+    }
+    if (order === 'same') assert.equal(server.count('POST', '/v1/sessions/ses_aaaaaaaaaaaaaaaaaaaa/end'), 0, 'same: the session was not ended');
+    await krtu.shutdown();
+  }
+});
+
 test('an A/B answer that arrives after the player changed is not kept for the new player', async () => {
   const B = 'pw_other_bbbbbbbbbbbb';
   const server = new FakeServer();
