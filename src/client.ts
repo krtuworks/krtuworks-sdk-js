@@ -168,6 +168,8 @@ export class Krtuworks {
   private optedOut = false;
   /** Bumped by each read, set and player change: a read that is overtaken leaves the choice alone. */
   private optOutTurn = 0;
+  /** The choice's saves on this device, one after another: a later save is never overtaken by an earlier one. */
+  private optOutSaves: Promise<void> = Promise.resolve();
   private experiments = new Map<string, unknown>();
   /** Set by `shutdown`: nothing opens again afterwards (a late sign-in answer included). */
   private stopped = false;
@@ -546,7 +548,14 @@ export class Krtuworks {
     this.optOutTurn += 1;
     // The choice is the player's who made it: one who signed in meanwhile keeps their own.
     if (this.optOutKey() === key) this.optedOut = optedOut;
-    await this.store.set(key, optedOut);
+    await this.saveOptOut(key, optedOut, () => true);
+  }
+
+  /** Queues a save of the choice; `still` is asked when its turn comes, so a save made stale meanwhile is skipped. */
+  private saveOptOut(key: string, value: boolean, still: () => boolean): Promise<void> {
+    const save = this.optOutSaves.then(() => (still() ? this.store.set(key, value) : undefined));
+    this.optOutSaves = save.catch(() => undefined);
+    return save;
   }
 
   private optOutKey(): string {
@@ -565,8 +574,9 @@ export class Krtuworks {
     if (!this.identity.player) return;
     const answer = await this.api.player('/v1/me/telemetry-opt-out');
     if (!current()) return;
-    this.optedOut = answer.json?.optedOut === true;
-    await this.store.set(key, this.optedOut);
+    const optedOut = answer.json?.optedOut === true;
+    this.optedOut = optedOut;
+    await this.saveOptOut(key, optedOut, current);
   }
 
   // ── Progress ──────────────────────────────────────────────────────────────

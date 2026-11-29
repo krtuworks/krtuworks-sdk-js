@@ -323,6 +323,7 @@ export class BugReports {
     const answer = await this.api.player('/v1/me/bug-reports');
     const reports = (answer.json?.reports ?? []) as BugReportView[];
     if (subject) await this.tellFixed(subject, reports);
+    if (this.subject() !== subject) throw new KrtuworksError('context_changed', 'The player changed while the reports were read; they were dropped.');
     return reports;
   }
 
@@ -333,10 +334,13 @@ export class BugReports {
   }
 
   private async tellFixed(subject: string, reports: BugReportView[]): Promise<void> {
-    const { fixed, state } = newlyFixed(reports, await this.store.get<FixedState>(this.fixedKey(subject)));
+    const kept = await this.store.get<FixedState>(this.fixedKey(subject));
+    // Another player came in while the record was read: the fixes are theirs to hear when they are back.
+    if (this.subject() !== subject) return;
+    const { fixed, state } = newlyFixed(reports, kept);
     // A fix counts as told only when the game listens; otherwise it waits for the next look.
     const untold = new Set(this.fixedListeners.size ? [] : fixed.map((r) => r.id));
-    await this.store.set(this.fixedKey(subject), { told: state.told.filter((id) => !untold.has(id)) } satisfies FixedState);
+    // Told before the record is written, with no wait in between: the player told is the player in play.
     for (const report of fixed) {
       for (const listener of this.fixedListeners) {
         try {
@@ -346,6 +350,7 @@ export class BugReports {
         }
       }
     }
+    await this.store.set(this.fixedKey(subject), { told: state.told.filter((id) => !untold.has(id)) } satisfies FixedState);
   }
 
   onFixed(listener: (report: BugReportView) => void): () => void {

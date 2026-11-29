@@ -5,7 +5,7 @@ import { Krtuworks } from '../src/client.js';
 import { resolveOptions } from '../src/config.js';
 import { isKrtuworksError } from '../src/errors.js';
 import { memoryStore } from '../src/store.js';
-import { FakeServer, guestRoutes, options, type Reply } from './fakeServer.js';
+import { FakeServer, guestRoutes, options, tokenAnswer, type Reply } from './fakeServer.js';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const TERMS = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' };
@@ -326,6 +326,76 @@ test('a report of multi-byte events and log is taken by a server that refuses a 
     assert.deepEqual(out.bugs.dropped, [], `kept, not refused for good (${text})`);
     assert.equal(out.bugs.sent, 1);
     assert.equal(reports.size, 1);
+    await krtu.shutdown();
+  }
+});
+
+test("a fix read while the player changes is not told to the next player, and stays to tell the first one when they are back (control: with nothing in between it is told)", async () => {
+  const A = 'pw_guest_aaaaaaaaaaaa';
+  const B = 'pw_acct_bbbbbbbbbbbb';
+  const subjectOf = (authorization: string | null): unknown => JSON.parse(Buffer.from((authorization ?? '').split('.')[1] ?? '', 'base64url').toString() || '{}').sub;
+  for (const order of ['other', 'alone'] as const) {
+    const server = new FakeServer();
+    configRoute(server);
+    bugRoutes(server, new Map());
+    server.on('POST', '/oidc/token/revocation', () => ({ status: 200 }));
+    let resolved = false;
+    server.on('GET', '/v1/me/bug-reports', (call) => {
+      const reports = subjectOf(call.headers.get('authorization')) === A ? [view('bug_a1', resolved ? 'RESOLVED' : 'NEW', resolved ? '1.0.1' : null)] : [];
+      return { json: { reports, serverTime: new Date().toISOString() } };
+    });
+    // The read of A's "already told" record is held once.
+    const inner = memoryStore();
+    let hold = false;
+    let held = 0;
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    const store = {
+      ...inner,
+      async get<T>(key: string): Promise<T | undefined> {
+        const value = await inner.get<T>(key);
+        if (hold && key.endsWith(`:bugsFixed:${A}`)) {
+          hold = false;
+          held += 1;
+          await released;
+        }
+        return value;
+      },
+    };
+    const krtu = await started(server, { store });
+    await krtu.signInAsGuest(TERMS);
+    await krtu.ready();
+    await krtu.myBugReports();
+    const told: Array<{ id: string; player: string | undefined }> = [];
+    krtu.onBugFixed((r) => told.push({ id: r.id, player: krtu.player?.subject }));
+    resolved = true;
+    hold = true;
+    const late = krtu.myBugReports().then(() => 'answered', (e) => (isKrtuworksError(e) ? e.code : 'failed'));
+    while (held === 0) await new Promise((r) => setTimeout(r, 5));
+    if (order === 'other') {
+      await krtu.signOut();
+      const guestTokens = server['routes'].get('POST /oidc/token')!;
+      const q = new URL(await krtu.signInUrl()).searchParams;
+      server.on('POST', '/oidc/token', () => ({ json: tokenAnswer(B, { nonce: q.get('nonce') }) }));
+      await krtu.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
+      await krtu.ready();
+      // The token answer goes back to the guest's, for A's return below.
+      server.on('POST', '/oidc/token', guestTokens);
+    }
+    release();
+    const outcome = await late;
+    if (order === 'alone') {
+      assert.equal(outcome, 'answered');
+      assert.deepEqual(told, [{ id: 'bug_a1', player: A }], 'alone: told to A');
+    } else {
+      assert.equal(outcome, 'context_changed', "other: A's reports are not handed over while B plays");
+      assert.deepEqual(told, [], 'other: nothing told while B plays');
+      await krtu.signOut();
+      await krtu.signInAsGuest(TERMS);
+      await krtu.ready();
+      await krtu.myBugReports();
+      assert.deepEqual(told, [{ id: 'bug_a1', player: A }], 'other: told to A once A is back');
+    }
     await krtu.shutdown();
   }
 });
