@@ -16,6 +16,8 @@ import { ProgressQueue, type SortOrder, type StatKind, type UploadMethod } from 
 import { RemoteConfig, olderThan, type Switch } from './remoteConfig.js';
 import { SessionKeeper } from './sessions.js';
 import { defaultStore, type KrtuStore } from './store.js';
+import { uuidV4 } from './ids.js';
+import { withLock } from './locks.js';
 import { errorOf, form, send } from './transport.js';
 
 export interface TrackOptions {
@@ -168,8 +170,6 @@ export class Krtuworks {
   private optedOut = false;
   /** Bumped by each read, set and player change: a read that is overtaken leaves the choice alone. */
   private optOutTurn = 0;
-  /** The choice's saves on this device, one after another: a later save is never overtaken by an earlier one. */
-  private optOutSaves: Promise<void> = Promise.resolve();
   private experiments = new Map<string, unknown>();
   /** Set by `shutdown`: nothing opens again afterwards (a late sign-in answer included). */
   private stopped = false;
@@ -548,14 +548,11 @@ export class Krtuworks {
     this.optOutTurn += 1;
     // The choice is the player's who made it: one who signed in meanwhile keeps their own.
     if (this.optOutKey() === key) this.optedOut = optedOut;
-    await this.saveOptOut(key, optedOut, () => true);
-  }
-
-  /** Queues a save of the choice; `still` is asked when its turn comes, so a save made stale meanwhile is skipped. */
-  private saveOptOut(key: string, value: boolean, still: () => boolean): Promise<void> {
-    const save = this.optOutSaves.then(() => (still() ? this.store.set(key, value) : undefined));
-    this.optOutSaves = save.catch(() => undefined);
-    return save;
+    // A new stamp beside the choice tells every read begun before it (in any tab) that it is stale.
+    await withLock(`${key}:lock`, async () => {
+      await this.store.set(key, optedOut);
+      await this.store.set(`${key}:stamp`, uuidV4());
+    });
   }
 
   private optOutKey(): string {
@@ -567,6 +564,7 @@ export class Krtuworks {
     const turn = (this.optOutTurn += 1);
     // Another player came in, the choice was set, or a newer read started while this one waited: it is not theirs.
     const current = () => this.optOutKey() === key && this.optOutTurn === turn;
+    const stamp = await this.store.get<string>(`${key}:stamp`);
     const kept = await this.store.get<boolean>(key);
     if (!current()) return;
     // A player with nothing kept on this device is on until the server says otherwise.
@@ -575,8 +573,18 @@ export class Krtuworks {
     const answer = await this.api.player('/v1/me/telemetry-opt-out');
     if (!current()) return;
     const optedOut = answer.json?.optedOut === true;
-    this.optedOut = optedOut;
-    await this.saveOptOut(key, optedOut, current);
+    // Saves of the choice take turns in one lock across this device's tabs; each comes back to its stamp first.
+    await withLock(`${key}:lock`, async () => {
+      if (!current()) return;
+      if ((await this.store.get<string>(`${key}:stamp`)) !== stamp) {
+        // A choice was set (here or in another tab) after this read began: that choice stands.
+        const newer = await this.store.get<boolean>(key);
+        if (current()) this.optedOut = newer ?? optedOut;
+        return;
+      }
+      this.optedOut = optedOut;
+      await this.store.set(key, optedOut);
+    });
   }
 
   // ── Progress ──────────────────────────────────────────────────────────────

@@ -4,6 +4,12 @@ All notable changes to `@krtuworks/sdk`. Versions follow semantic versioning; a 
 
 ## Unreleased
 
+## 1.0.23 - 2026-11-29
+
+### Fixed
+- Two calls to `myBugReports()` at once (in one tab or in two tabs of the same app) no longer tell `onBugFixed` the same fix twice.
+- A statistics choice set with `setTelemetryOptOut()` in another tab is no longer undone by this tab's older read of the choice: the read that began before the choice leaves it alone.
+
 ## 1.0.22 - 2026-11-29
 
 ### Fixed

@@ -726,6 +726,56 @@ test("a choice saved on the device lands after an earlier save of the same key, 
   }
 });
 
+test("a statistics choice set in another tab is not undone by this tab's older read (control: a read that ends first leaves the choice to the later set)", async () => {
+  for (const order of ['late', 'in-order'] as const) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    configRoute(server, {});
+    acceptEvents(server, []);
+    let optedOut = false;
+    let hold: Promise<void> | null = null;
+    let release!: () => void;
+    server.on('GET', '/v1/me/telemetry-opt-out', async () => {
+      const answer = { json: { optedOut, updatedAt: null } };
+      if (hold) await hold;
+      return answer;
+    });
+    server.on('PUT', '/v1/me/telemetry-opt-out', (call) => {
+      optedOut = JSON.parse(new TextDecoder().decode(call.raw)).optedOut === true;
+      return { json: { optedOut, updatedAt: new Date().toISOString() } };
+    });
+    // Two tabs: two SDKs on one device store, with the same player.
+    const store = memoryStore();
+    const first = await Krtuworks.initialize(options(server, { store }));
+    await first.signInAsGuest(GUEST);
+    await first.ready();
+    const second = await Krtuworks.initialize(options(server, { store }));
+    await second.ready();
+    const gets = server.count('GET', '/v1/me/telemetry-opt-out');
+    hold = new Promise<void>((r) => (release = r));
+    const reading = first.getTelemetryOptOut();
+    while (server.count('GET', '/v1/me/telemetry-opt-out') === gets) await new Promise((r) => setTimeout(r, 5));
+    if (order === 'in-order') {
+      release();
+      await reading;
+    }
+    hold = null;
+    await second.setTelemetryOptOut(true);
+    release();
+    await reading;
+    const key = (await store.keys('')).find((k) => k.endsWith(':optout:pw_guest_aaaaaaaaaaaa'))!;
+    assert.equal(await store.get(key), true, `${order}: the device keeps the choice made in the other tab`);
+    assert.equal(await first.getTelemetryOptOut().then(() => first.track('button', { name: 'x' })), false, `${order}: the first tab follows it`);
+    await first.shutdown();
+    await second.shutdown();
+    server.offline.add('/v1/me/telemetry-opt-out');
+    const again = await Krtuworks.initialize(options(server, { store }));
+    await again.ready();
+    assert.equal(again.track('button', { name: 'x' }), false, `${order}: statistics stay off after a restart`);
+    await again.shutdown();
+  }
+});
+
 test('an A/B answer that arrives after the player changed is not kept for the new player', async () => {
   const B = 'pw_other_bbbbbbbbbbbb';
   const server = new FakeServer();

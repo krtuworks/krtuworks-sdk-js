@@ -3,6 +3,7 @@ import type { ResolvedOptions } from './config.js';
 import { KrtuworksError, WAITING_BACKOFF_MS, isKrtuworksError } from './errors.js';
 import type { EventPosition, WireEvent } from './events.js';
 import { uuidV4 } from './ids.js';
+import { withLock } from './locks.js';
 import type { KrtuStore } from './store.js';
 
 /** The fixed categories: the same menu in every app. */
@@ -333,7 +334,12 @@ export class BugReports {
     if (subject && (await this.store.get(this.fixedKey(subject)))) await this.mine();
   }
 
-  private async tellFixed(subject: string, reports: BugReportView[]): Promise<void> {
+  /** One look at a time per player across this device's tabs: two looks at once tell a fix once. */
+  private tellFixed(subject: string, reports: BugReportView[]): Promise<void> {
+    return withLock(`${this.fixedKey(subject)}:lock`, () => this.tellFixedLocked(subject, reports));
+  }
+
+  private async tellFixedLocked(subject: string, reports: BugReportView[]): Promise<void> {
     const kept = await this.store.get<FixedState>(this.fixedKey(subject));
     // Another player came in while the record was read: the fixes are theirs to hear when they are back.
     if (this.subject() !== subject) return;

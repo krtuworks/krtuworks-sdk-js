@@ -399,3 +399,33 @@ test("a fix read while the player changes is not told to the next player, and st
     await krtu.shutdown();
   }
 });
+
+test('two looks at the reports at once tell a fix once, in one tab and across two tabs (control: two looks one after the other tell it once)', async () => {
+  for (const how of ['together', 'two-tabs', 'one-after-the-other'] as const) {
+    const server = new FakeServer();
+    configRoute(server);
+    bugRoutes(server, new Map());
+    let list = [view('bug_a', 'NEW')];
+    server.on('GET', '/v1/me/bug-reports', () => ({ json: { reports: list, serverTime: new Date().toISOString() } }));
+    const store = memoryStore();
+    const krtu = await started(server, { store });
+    await krtu.signInAsGuest(TERMS);
+    await krtu.ready();
+    await krtu.myBugReports();
+    const other = how === 'two-tabs' ? await Krtuworks.initialize(options(server, { store })) : krtu;
+    await other.ready();
+    const told: string[] = [];
+    krtu.onBugFixed((r) => told.push(r.id));
+    if (other !== krtu) other.onBugFixed((r) => told.push(r.id));
+    list = [view('bug_a', 'RESOLVED', '1.0.1')];
+    if (how === 'one-after-the-other') {
+      await krtu.myBugReports();
+      await krtu.myBugReports();
+    } else {
+      await Promise.all([krtu.myBugReports(), other.myBugReports()]);
+    }
+    assert.deepEqual(told, ['bug_a'], `${how}: told once`);
+    await krtu.shutdown();
+    if (other !== krtu) await other.shutdown();
+  }
+});
