@@ -32,7 +32,7 @@ function setup(fake: Fake, type?: 'GAME' | 'WEB_APP') {
       ...(type ? { config: { ...APP, type } } : {}),
       ...extra,
     });
-    if (!krtu.player) await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+    if (!krtu.player) await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
     await krtu.ready();
     return krtu;
   };

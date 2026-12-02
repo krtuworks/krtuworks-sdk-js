@@ -1,6 +1,6 @@
 # Krtuworks SDK for JavaScript and TypeScript
 
-`@krtuworks/sdk` connects a web game or app (browser or Node 20+) to Krtuworks: Krtuworks ID sign-in and guests with no sign-in screen, sessions, events and dashboards, stats, achievements and leaderboards, cloud saves, remote config and A/B tests, bug reports and the release report. It has no dependencies.
+`@krtuworks/sdk` connects a web game or app (browser or Node 20+) to Krtuworks: Krtuworks ID sign-in and guests with no sign-in screen, sessions, events and dashboards, stats, achievements and leaderboards, cloud saves, remote config and A/B tests, bug and crash reports, and the release report. It has no dependencies.
 
 ```sh
 npm install @krtuworks/sdk

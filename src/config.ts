@@ -83,6 +83,15 @@ export interface KrtuworksOptions {
   sessions?: boolean;
   /** How often `samplePosition` tells where the player is, in seconds (1-600). Default 10. */
   positionSampleSeconds?: number;
+  /** Reports the errors the page does not catch (window `error` and `unhandledrejection`). Default true. */
+  captureCrashes?: boolean;
+  /**
+   * The game's canvas: a crash report then carries a picture of the screen and the last 15 seconds as
+   * small frames, while the player's statistics and the studio's crash media are on. A WebGL canvas is
+   * read right after the game draws (create its context with `preserveDrawingBuffer: true` if the
+   * pictures come out empty).
+   */
+  crashCanvas?: () => HTMLCanvasElement | OffscreenCanvas | null;
   idOrigin?: string;
   devOrigin?: string;
 }
@@ -95,12 +104,13 @@ export const ISSUER = 'https://id.krtuworks.com/oidc';
 export const PLAYER_SCOPE = 'openid offline_access profile app:player';
 export const GUEST_SCOPE = 'openid offline_access app:player';
 /** The legal documents a new guest accepts, as this SDK version knows them; a newer set answers terms_required with the list. */
-export const CURRENT_TERMS = 'TERMS:v1 PRIVACY:v1';
+export const CURRENT_TERMS = 'TERMS:v1 PRIVACY:v2';
 
 /** The SDK modules the owner switches per app (`config.modules`); a module that is off makes nothing. */
 export const MODULES = [
   'sessions', 'progression', 'combat', 'economy', 'items', 'ui', 'performance', 'settings', 'errors',
   'bugReports', 'achievements', 'stats', 'cloudSave', 'remoteConfig', 'abTests', 'customEvents', 'leaderboards', 'presence', 'positions',
+  'crashReports',
 ] as const;
 export type Module = (typeof MODULES)[number];
 
@@ -147,6 +157,8 @@ export interface ResolvedOptions {
   locale: string | null;
   sessions: boolean;
   positionSampleSeconds: number;
+  captureCrashes: boolean;
+  crashCanvas: (() => HTMLCanvasElement | OffscreenCanvas | null) | null;
 }
 
 export function resolveOptions(options: KrtuworksOptions): ResolvedOptions {
@@ -177,5 +189,7 @@ export function resolveOptions(options: KrtuworksOptions): ResolvedOptions {
     locale: options.locale ? deviceText(options.locale, 35) ?? null : null,
     sessions: options.sessions ?? true,
     positionSampleSeconds: sampleInterval(options.positionSampleSeconds),
+    captureCrashes: options.captureCrashes ?? true,
+    crashCanvas: typeof options.crashCanvas === 'function' ? options.crashCanvas : null,
   };
 }

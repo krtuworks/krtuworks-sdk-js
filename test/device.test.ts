@@ -41,7 +41,7 @@ test('a stat reported while the kinds load stays with the player who reported it
   const opts = resolveOptions({ ...options(server), store, fetch: server.fetch });
   const clock = new Clock();
   const identity = new Identity({ opts, store, fetch: server.fetch, clock });
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const api = new Api(opts, identity, server.fetch, clock);
   let player: string | null = 'pw_first_aaaaaaaaaaaa';
   const progress = new ProgressQueue({ opts, store, api, subject: () => player });

@@ -37,7 +37,7 @@ test('a page back from the back-forward cache opens a session again (control: a 
     const server = new FakeServer();
     routes(server);
     const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
-    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
     await krtu.ready();
     assert.equal(server.count('POST', '/v1/sessions'), 1);
     page.fire(window, 'pagehide', { persisted: true });
@@ -93,7 +93,7 @@ test('a level in play stays open while the page waits in the back-forward cache 
         return { json: { batchId: body.batchId, accepted: body.events.map((e: { id: string }) => e.id), duplicate: [], rejected: [], retry: [], telemetry: true } };
       });
       const krtu = await Krtuworks.initialize(options(server));
-      await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+      await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
       await krtu.ready();
       await krtu.level.start({ level: '1-1' });
       page.fire(window, 'pagehide', { persisted });

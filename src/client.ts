@@ -1,6 +1,7 @@
 import { Api } from './api.js';
 import { avatarReportBody, type AvatarReportReason } from './avatarReports.js';
 import { BugReports, type BugFlushResult, type BugReportInput, type BugReportView } from './bugs.js';
+import { CrashReports, type CrashedLastTime, type CrashFlushResult, type CrashIssueView, type CrashReportInput } from './crashes.js';
 import { Clock } from './clock.js';
 import { moduleOfEventType, resolveOptions, type AppType, type KrtuworksOptions, type Module, type ResolvedOptions } from './config.js';
 import { KrtuworksError } from './errors.js';
@@ -133,6 +134,7 @@ export interface MergeSettled {
 
 export interface SendResult {
   progress: Awaited<ReturnType<ProgressQueue['flush']>>;
+  crashes: CrashFlushResult;
   bugs: BugFlushResult;
   events: FlushResult;
 }
@@ -163,6 +165,7 @@ export class Krtuworks {
   private readonly sessions: SessionKeeper;
   private readonly levels: ProgressionTracker;
   private readonly bugs: BugReports;
+  private readonly crashes: CrashReports;
   private readonly presence: Presence;
   private readonly licences: Entitlements;
   private readonly positions: PositionSampler;
@@ -203,6 +206,19 @@ export class Krtuworks {
     );
     this.config = new RemoteConfig(this.options, this.api, this.store);
     this.bugs = new BugReports(this.options, this.store, this.api, () => subject() ?? ANON, subject);
+    this.crashes = new CrashReports(
+      this.options,
+      this.store,
+      this.api,
+      () => subject() ?? ANON,
+      () => this.identity.generation,
+      subject,
+      () => this.sessions.session?.id ?? null,
+      () => this.config.moduleOn('crashReports') && this.config.switchForBuild()?.mode !== 'ALL',
+      () => !this.optedOut && this.config.switchForBuild()?.mode !== 'TELEMETRY',
+      () => this.config.crashSettings(),
+      () => this.levelLabel(),
+    );
     this.presence = new Presence(this.options.clientId, this.store, this.api, subject);
     this.positions = new PositionSampler(this.options.positionSampleSeconds);
     this.files = new Files(this.options, this.api, this.store, subject, () => this.identity.generation, () => void this.remindLinking('first_save').catch(() => undefined));
@@ -223,6 +239,7 @@ export class Krtuworks {
     await krtu.presence.load();
     await krtu.licences.load();
     krtu.detach.push(krtu.identity.onChange((change) => krtu.identityChanged(change)));
+    await krtu.crashes.start();
     krtu.watchPage();
     krtu.flushTimer = setInterval(() => void krtu.flush().catch(() => undefined), FLUSH_MS);
     krtu.configTimer = setInterval(() => void krtu.refreshConfig().catch(() => undefined), CONFIG_MS);
@@ -319,6 +336,7 @@ export class Krtuworks {
     this.events.resetBackoff();
     this.progress.resetBackoff();
     this.bugs.resetBackoff();
+    this.crashes.resetBackoff();
     this.settling = this.settling.then(() => this.settle()).catch(() => undefined);
   }
 
@@ -330,11 +348,12 @@ export class Krtuworks {
     this.experiments = new Map();
     this.optOutTurn += 1;
     this.optedOut = false;
+    this.crashes.applySettings();
   }
 
   /** The account of `subject` is gone: everything waiting for it on this device is dropped. */
   private async dropOwner(subject: string): Promise<void> {
-    await Promise.all([this.events.drop(subject), this.progress.drop(subject), this.bugs.drop(subject), this.files.drop(subject)]);
+    await Promise.all([this.events.drop(subject), this.progress.drop(subject), this.bugs.drop(subject), this.crashes.drop(subject), this.files.drop(subject)]);
   }
 
   /**
@@ -353,6 +372,7 @@ export class Krtuworks {
     await this.events.move(ANON, player.subject);
     await this.progress.move(ANON, player.subject);
     await this.bugs.move(ANON, player.subject);
+    await this.crashes.move(ANON, player.subject);
     await this.settleMerges(player.subject).catch(() => undefined);
     await this.readOptOut().catch(() => undefined);
     await this.licences.ensureLoaded();
@@ -363,6 +383,7 @@ export class Krtuworks {
     await this.files.resume().catch(() => undefined);
     await this.flush().catch(() => undefined);
     if (this.config.moduleOn('bugReports')) await this.bugs.checkFixed().catch(() => undefined);
+    if (this.config.moduleOn('crashReports')) await this.crashes.checkFixed().catch(() => undefined);
   }
 
   private async settleMerges(subject: string): Promise<void> {
@@ -376,6 +397,7 @@ export class Krtuworks {
       await this.events.move(previous, subject);
       await this.progress.move(previous, subject);
       await this.bugs.move(previous, subject);
+      await this.crashes.move(previous, subject);
       await this.identity.forgetWaitingOwner(previous);
       const settled: MergeSettled = { previousSubject: previous, waitingSaves: await this.files.waitingFor(previous) };
       for (const listener of this.mergeListeners) {
@@ -409,6 +431,7 @@ export class Krtuworks {
       ...(data && Object.keys(data).length ? { data } : {}),
     });
     this.bugs.noteEvent(made);
+    this.crashes.noteEvent(made);
     return true;
   }
 
@@ -476,6 +499,7 @@ export class Krtuworks {
   error(err: unknown, extra: { kind?: FamilyData['error']['kind']; fingerprint?: string; handled?: boolean } = {}): boolean {
     const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     this.bugs.log(`error ${message}`);
+    this.crashes.log(`error ${message}`);
     const place = this.levels.inPlay;
     return this.track('error', {
       kind: extra.kind ?? 'exception',
@@ -498,16 +522,55 @@ export class Krtuworks {
    */
   async reportBug(input: BugReportInput): Promise<{ reportId: string }> {
     if (!this.config.moduleOn('bugReports')) throw new KrtuworksError('module_disabled', 'Bug reports are off in this app.', 403);
-    const place = this.levels.inPlay;
-    const level = place ? [place.world, place.level, place.part].filter(Boolean).join('/') : null;
-    const made = await this.bugs.report(input, level);
+    const made = await this.bugs.report(input, this.levelLabel());
     this.scheduleFlush();
     return made;
   }
 
-  /** A line for the bug reports' log (kept in memory, the last 32 KB; sent only inside a report the player makes). */
+  /** The level in play as a report names it (`world/level/part`). */
+  private levelLabel(): string | null {
+    const place = this.levels.inPlay;
+    return place ? [place.world, place.level, place.part].filter(Boolean).join('/') : null;
+  }
+
+  /** A line for the log of the next bug or crash report (kept in memory; sent only inside a report, a crash's only with statistics on). */
   log(message: string): void {
     this.bugs.log(message);
+    this.crashes.log(message);
+  }
+
+  // ── Crash reports ─────────────────────────────────────────────────────────
+
+  /**
+   * An error the game caught but wants seen as a crash (`handled` true by default). Errors the page does
+   * not catch are reported by the SDK itself (`captureCrashes`). The crash (its type, message, stack,
+   * device, memory, build) always goes; the level, place, last events and log lines, the picture and the
+   * frames only while the player's statistics are on. Kept on this device first and sent when it can be;
+   * null when the crashReports module is off, the same crash came less than a minute ago, or 50 wait.
+   */
+  async reportCrash(error: unknown, input: CrashReportInput = {}): Promise<{ reportId: string } | null> {
+    const made = await this.crashes.capture(error, { ...input, handled: input.handled ?? true });
+    if (made) this.scheduleFlush();
+    return made;
+  }
+
+  /** The crash issues the player ran into in this app, newest first, with the build a fix shipped in. */
+  async myCrashes(): Promise<CrashIssueView[]> {
+    return this.crashes.mine();
+  }
+
+  /** Called for each crash issue of the player fixed since the app last looked: the game may tell them "fixed in <fixedIn>". */
+  onCrashFixed(listener: (issue: CrashIssueView) => void): () => void {
+    return this.crashes.onFixed(listener);
+  }
+
+  /**
+   * How the last launch ended when it ended without closing in front of the player (the tab crashed or
+   * was killed): the game may ask "what happened?" (reportBug with category CRASH) or, on a crash loop,
+   * start in a safe mode. Null after a clean end.
+   */
+  get crashedLastTime(): CrashedLastTime | null {
+    return this.crashes.crashedLastTime();
   }
 
   /** The player's bug reports in this app, newest first, with their status and the build a fix shipped in. */
@@ -553,13 +616,23 @@ export class Krtuworks {
       await this.store.set(key, optedOut);
       await this.store.set(`${key}:stamp`, uuidV4());
     });
+    this.crashes.applySettings();
   }
 
   private optOutKey(): string {
     return `krtu:${this.options.clientId}:optout:${this.identity.player?.subject ?? ANON}`;
   }
 
+  /** The frame sequence follows the player's choice: it runs only while their statistics are on. */
   private async readOptOut(): Promise<void> {
+    try {
+      await this.readOptOutOnce();
+    } finally {
+      this.crashes.applySettings();
+    }
+  }
+
+  private async readOptOutOnce(): Promise<void> {
     const key = this.optOutKey();
     const turn = (this.optOutTurn += 1);
     // Another player came in, the choice was set, or a newer read started while this one waited: it is not theirs.
@@ -747,6 +820,7 @@ export class Krtuworks {
     await this.config.refresh();
     this.setFirstLaunchOffline(false);
     this.applySessionsSwitch();
+    this.crashes.applySettings();
     await this.refreshPresence();
   }
 
@@ -935,7 +1009,7 @@ export class Krtuworks {
   private flushing: Promise<SendResult> | null = null;
 
   /**
-   * Sends what waits: progress first (it must not wait behind telemetry), then bug reports, then events.
+   * Sends what waits: progress first (it must not wait behind telemetry), then crash and bug reports, then events.
    * One send at a time: a call made while one runs gets that one's result.
    */
   async flush(): Promise<SendResult> {
@@ -950,9 +1024,10 @@ export class Krtuworks {
     await this.remindLinking('play_time').catch(() => undefined);
     const progress = await this.progress.flush();
     const blocked = this.config.switchForBuild()?.mode === 'ALL';
+    const crashes = blocked ? { sent: 0, dropped: [], stoppedBy: 'switched_off' } : await this.crashes.flush();
     const bugs = blocked ? { sent: 0, dropped: [], stoppedBy: 'switched_off' } : await this.bugs.flush();
     const events = blocked ? { sent: 0, rejected: [], stoppedBy: 'switched_off' } : await this.events.flush({ errorsOn: this.config.moduleOn('errors') });
-    return { progress, bugs, events };
+    return { progress, crashes, bugs, events };
   }
 
   /** @internal The validator's round: a session opened, kept alive once and ended, every step answered. */
@@ -961,18 +1036,25 @@ export class Krtuworks {
   }
 
   /** What waits on this device for the signed-in player (or the anonymous queue). */
-  async waiting(): Promise<{ events: number; progress: number; bugReports: number }> {
+  async waiting(): Promise<{ events: number; progress: number; bugReports: number; crashReports: number }> {
     const owner = this.identity.player?.subject ?? ANON;
-    return { events: await this.events.size(owner), progress: await this.progress.waiting(owner), bugReports: await this.bugs.waiting() };
+    return {
+      events: await this.events.size(owner),
+      progress: await this.progress.waiting(owner),
+      bugReports: await this.bugs.waiting(),
+      crashReports: await this.crashes.waiting(),
+    };
   }
 
   private watchPage(): void {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     // A page opened in a background tab is not in use until it is shown.
     this.sessions.setForeground(document.visibilityState === 'visible');
+    this.crashes.setForeground(document.visibilityState === 'visible');
     const visibility = () => {
       const visible = document.visibilityState === 'visible';
       this.sessions.setForeground(visible);
+      this.crashes.setForeground(visible);
       if (!visible) {
         void this.events.persist().catch(() => undefined);
         void this.files.flushWrites().catch(() => undefined);
@@ -982,6 +1064,9 @@ export class Krtuworks {
     // told as a quit); a page that goes for good quits the level in play.
     const pagehide = (event: PageTransitionEvent) => {
       this.sessions.setForeground(false);
+      // A page kept in the cache may come back; one that goes for good ended cleanly.
+      if (event.persisted) this.crashes.setForeground(false);
+      else void this.crashes.end().catch(() => undefined);
       if (!event.persisted) this.levels.finish('quit');
       void this.events.persist().catch(() => undefined);
       void this.files.flushWrites().catch(() => undefined);
@@ -991,6 +1076,7 @@ export class Krtuworks {
     const pageshow = (event: PageTransitionEvent) => {
       if (!event.persisted || this.stopped) return;
       this.sessions.setForeground(document.visibilityState === 'visible');
+      this.crashes.setForeground(document.visibilityState === 'visible');
       if (this.identity.player && this.options.sessions && this.config.moduleOn('sessions')) void this.sessions.start();
       void this.refreshConfig().catch(() => undefined);
       void this.flush().catch(() => undefined);
@@ -999,6 +1085,7 @@ export class Krtuworks {
       this.events.resetBackoff();
       this.progress.resetBackoff();
       this.bugs.resetBackoff();
+      this.crashes.resetBackoff();
       this.sessions.ensure(true);
       void this.refreshConfig().catch(() => undefined);
       void this.flush().catch(() => undefined);
@@ -1029,6 +1116,7 @@ export class Krtuworks {
     this.levels.finish('quit');
     await this.files.flushWrites().catch(() => undefined);
     await this.events.persist();
+    await this.crashes.end().catch(() => undefined);
     await this.sessions.end();
   }
 }

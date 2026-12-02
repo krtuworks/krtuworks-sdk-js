@@ -8,7 +8,7 @@ import { memoryStore } from '../src/store.js';
 import { FakeServer, guestRoutes, options, tokenAnswer, type Reply } from './fakeServer.js';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-const TERMS = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' };
+const TERMS = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' };
 
 function view(id: string, status: string, fixedIn: string | null = null): BugReportView {
   return { id, category: 'GAMEPLAY', description: 'x', platform: 'WEB', build: '1.0.0', createdAt: '2026-10-29T10:00:00Z', screenshot: false, status, fixedIn, fixedAt: null, duplicate: false };

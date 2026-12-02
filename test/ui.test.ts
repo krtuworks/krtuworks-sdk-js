@@ -338,3 +338,144 @@ test('formats: date order by place, the age rule, the 13th birthday, sentences w
   assert.equal(turnsThirteen('2012-02-29'), '2025-03-01');
   assert.deepEqual(textSegments({}, 'age.accept'), ['I accept the ', { mark: 'terms' }, ' and the ', { mark: 'privacy' }, '.']);
 });
+
+// ── After a crash: "What happened?" ──
+
+/** A host with the after-crash corner and notice; `tell` answers the corner, `form` the screens in turn. */
+function crashHost(tell: 'tell' | 'later', form: Array<(screen: UiScreen) => UiAnswer>, withCorner = true) {
+  const shown: UiScreen[] = [];
+  const notices: string[] = [];
+  let corners = 0;
+  const host: UiHost = {
+    show(screen) {
+      shown.push(screen);
+      const next = form.shift();
+      if (!next) throw new Error(`no reply scripted for the ${screen.kind} screen`);
+      return { answer: Promise.resolve(next(screen)), close: () => undefined };
+    },
+    remind: () => ({ answer: Promise.resolve('later' as const), close: () => undefined }),
+    notice: (text) => void notices.push(text),
+  };
+  if (withCorner) host.askCrash = () => ((corners += 1), { answer: Promise.resolve(tell), close: () => undefined });
+  return { host, shown, notices, corners: () => corners };
+}
+
+/** [injected] The last launch ended in front of `subject` (a crash cannot be made on demand). */
+function crashedBefore(krtu: Krtuworks, last: { subject: string | null; crashLoop?: boolean; at?: string }) {
+  Object.defineProperty(krtu, 'crashedLastTime', {
+    configurable: true,
+    get: () => ({ at: last.at ?? '2026-05-31T20:00:00.000Z', build: '1.0.0', reportId: null, crashLoop: last.crashLoop ?? false, subject: last.subject, sessionId: 'ses_crashedsession000000' }),
+  });
+}
+
+async function guestWithSpy(server: FakeServer, memory = memoryMemory()) {
+  guestRoutes(server);
+  const krtu = await start(server);
+  await new KrtuworksUi(krtu, scripted([birth(2000, 1, 1)]).host, { now: () => NOW, memory }).ensurePlayer();
+  const sent: Array<{ category: string; description: string; crashSessionId?: string }> = [];
+  const real = krtu.reportBug.bind(krtu);
+  krtu.reportBug = async (input) => (sent.push({ category: input.category, description: input.description, ...(input.crashSessionId ? { crashSessionId: input.crashSessionId } : {}) }), real(input));
+  return { krtu, sent, memory };
+}
+
+test('after a crash in front of the player: the corner asks, the answer goes as a CRASH bug report once and "Sent" shows; control: the next launch does not ask about the same crash', async () => {
+  const server = new FakeServer();
+  const { krtu, sent, memory } = await guestWithSpy(server);
+  crashedBefore(krtu, { subject: krtu.player!.subject });
+  const first = crashHost('tell', [() => ({ kind: 'send', text: '  I opened the map while digging.  ' })]);
+  assert.equal(await new KrtuworksUi(krtu, first.host, { now: () => NOW, memory }).askAfterCrash(), 'sent');
+  assert.deepEqual(sent, [{ category: 'CRASH', description: 'I opened the map while digging.', crashSessionId: 'ses_crashedsession000000' }], 'the answer names the crashed session');
+  assert.deepEqual(first.shown.map((s) => s.kind), ['crash']);
+  assert.deepEqual(first.notices, ['Sent. Thanks.']);
+  assert.equal((await krtu.waiting()).bugReports, 1, 'kept on the device to go like any bug report');
+  const again = crashHost('tell', []);
+  assert.equal(await new KrtuworksUi(krtu, again.host, { now: () => NOW, memory }).askAfterCrash(), 'skipped');
+  assert.equal(again.corners(), 0);
+  await krtu.shutdown();
+});
+
+test('ensurePlayer asks after a crash by itself; not asked: a crash loop, another player\'s launch, askAfterCrash false, bug reports off, a host without the corner (control: each of these with the condition lifted asks)', async () => {
+  const server = new FakeServer();
+  const { krtu, sent } = await guestWithSpy(server);
+  const me = krtu.player!.subject;
+  const asks = async (last: { subject: string | null; crashLoop?: boolean }, opts: { askAfterCrash?: boolean } = {}, withCorner = true) => {
+    crashedBefore(krtu, last);
+    const h = crashHost('later', [], withCorner);
+    await new KrtuworksUi(krtu, h.host, { now: () => NOW, ...opts }).askAfterCrash();
+    return h.corners();
+  };
+  assert.equal(await asks({ subject: me, crashLoop: true }), 0);
+  assert.equal(await asks({ subject: 'pw_someoneelse0' }), 0);
+  assert.equal(await asks({ subject: me }, { askAfterCrash: false }), 0);
+  assert.equal(await asks({ subject: me }, {}, false), 0);
+  const modules = krtu.modules.bind(krtu);
+  krtu.modules = () => ({ ...modules(), bugReports: false });
+  assert.equal(await asks({ subject: me }), 0);
+  krtu.modules = modules;
+  assert.equal(await asks({ subject: me }), 1, 'control: this player\'s crash is asked about');
+  assert.equal(await asks({ subject: null }), 1, 'control: a launch with nobody playing is asked about the one who plays now');
+  // Through ensurePlayer: the question comes without the game calling it.
+  crashedBefore(krtu, { subject: me, at: '2026-05-31T21:00:00.000Z' });
+  const viaEnsure = crashHost('later', []);
+  assert.equal((await new KrtuworksUi(krtu, viaEnsure.host, { now: () => NOW }).ensurePlayer()).status, 'signedIn');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(viaEnsure.corners(), 1);
+  assert.deepEqual(sent, [], 'Not now and the corner going by send nothing');
+  await krtu.shutdown();
+});
+
+test('too many reports waiting: the form comes back with why and a second answer goes; control: another player signing in while the form is open sends nothing', async () => {
+  const server = new FakeServer();
+  const { krtu, sent } = await guestWithSpy(server);
+  const me = krtu.player!.subject;
+  crashedBefore(krtu, { subject: me });
+  const real = krtu.reportBug.bind(krtu);
+  let refusals = 1;
+  krtu.reportBug = async (input) => {
+    if (refusals-- > 0) throw new KrtuworksError('too_many_reports', 'full', 429);
+    return real(input);
+  };
+  const retried = crashHost('tell', [() => ({ kind: 'send', text: 'first' }), () => ({ kind: 'send', text: 'second' })]);
+  assert.equal(await new KrtuworksUi(krtu, retried.host, { now: () => NOW }).askAfterCrash(), 'sent');
+  assert.deepEqual(retried.shown.map((s) => (s.kind === 'crash' ? s.problem : null)), [null, 'Too many reports are waiting to be sent. Try again later.']);
+  assert.deepEqual(retried.shown.map((s) => (s.kind === 'crash' ? s.text : null)), ['', 'first'], 'the form comes back with what the player wrote');
+  assert.deepEqual(sent.map((s) => s.description), ['second']);
+
+  crashedBefore(krtu, { subject: me, at: '2026-05-31T22:00:00.000Z' });
+  Object.defineProperty(krtu, 'player', { configurable: true, value: krtu.player });
+  const switched = crashHost('tell', [() => (Object.defineProperty(krtu, 'player', { configurable: true, value: { ...krtu.player!, subject: 'pw_someoneelse0' } }), { kind: 'send', text: 'not mine' })]);
+  assert.equal(await new KrtuworksUi(krtu, switched.host, { now: () => NOW }).askAfterCrash(), 'cancelled');
+  assert.deepEqual(sent.map((s) => s.description), ['second'], 'nothing more went');
+  await krtu.shutdown();
+});
+
+test("another player signing in while the corner is up, or while a refused answer waits to be shown again: nothing is shown to them or sent for them (control: the same player sees their words again)", async () => {
+  const server = new FakeServer();
+  const { krtu, sent } = await guestWithSpy(server);
+  const me = krtu.player!.subject;
+  const switchTo = (subject: string) => Object.defineProperty(krtu, 'player', { configurable: true, value: { ...krtu.player!, subject } });
+  // The corner: A's crash, B answers Tell them.
+  crashedBefore(krtu, { subject: me, at: '2026-05-31T10:00:00.000Z' });
+  const corner = crashHost('tell', []);
+  corner.host.askCrash = () => (switchTo('pw_someoneelse0'), { answer: Promise.resolve('tell' as const), close: () => undefined });
+  assert.equal(await new KrtuworksUi(krtu, corner.host, { now: () => NOW }).askAfterCrash(), 'cancelled');
+  assert.equal(corner.shown.length, 0, 'no form for the other player');
+  switchTo(me);
+  // A refusal, then B: A's words are not shown again.
+  crashedBefore(krtu, { subject: me, at: '2026-05-31T11:00:00.000Z' });
+  const real = krtu.reportBug;
+  krtu.reportBug = async () => (switchTo('pw_someoneelse0'), Promise.reject(new KrtuworksError('network_error', 'down', 0)));
+  const refused = crashHost('tell', [() => ({ kind: 'send', text: 'private words written by A' })]);
+  assert.equal(await new KrtuworksUi(krtu, refused.host, { now: () => NOW }).askAfterCrash(), 'cancelled');
+  assert.deepEqual(refused.shown.map((s) => (s.kind === 'crash' ? s.text : null)), [''], 'the form is not shown again with A\'s words');
+  // Control: the same player gets the form back with their words.
+  switchTo(me);
+  krtu.reportBug = async () => Promise.reject(new KrtuworksError('network_error', 'down', 0));
+  crashedBefore(krtu, { subject: me, at: '2026-05-31T12:00:00.000Z' });
+  const same = crashHost('tell', [() => ({ kind: 'send', text: 'my words' }), () => ({ kind: 'continue' })]);
+  assert.equal(await new KrtuworksUi(krtu, same.host, { now: () => NOW }).askAfterCrash(), 'cancelled');
+  assert.deepEqual(same.shown.map((s) => (s.kind === 'crash' ? s.text : null)), ['', 'my words']);
+  krtu.reportBug = real;
+  assert.deepEqual(sent, [], 'nothing went');
+  await krtu.shutdown();
+});

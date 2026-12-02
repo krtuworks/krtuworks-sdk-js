@@ -42,6 +42,13 @@ button:focus-visible, .save:focus-visible, select:focus-visible, a:focus-visible
 .toast strong { display: block; color: var(--kw-text, #f5f5f7); font-size: 14.5px; margin-bottom: 2px; }
 .toast .actions { display: flex; gap: 6px; flex: none; }
 .toast button { width: auto; min-height: 38px; padding: 0 14px; font-size: 14px; }
+.toast.brief { width: auto; max-width: min(300px, calc(100vw - 32px)); }
+textarea { box-sizing: border-box; width: 100%; min-height: 112px; resize: vertical; padding: 12px; margin: 0 0 6px; font: inherit; font-size: 15px; line-height: 1.45; color: var(--kw-text, #f5f5f7); background: var(--kw-raised, #26262b); border: 1px solid var(--kw-line, #34343a); border-radius: var(--kw-radius-sm, 10px); }
+textarea::placeholder { color: var(--kw-muted, #a1a1a6); }
+textarea:focus-visible { outline: 3px solid var(--kw-accent, #ffbf23); outline-offset: 2px; }
+.note { font-size: 12.5px; color: var(--kw-muted, #a1a1a6); margin: 0 0 16px; }
+.row > button { flex: 1; }
+button:disabled { opacity: .45; cursor: default; }
 .chip { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; cursor: pointer; border-radius: 999px; background: var(--kw-surface, #1b1b1e); border: 1px solid var(--kw-line, #34343a); }
 .avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--kw-raised, #26262b); font-weight: 700; font-size: 14px; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
@@ -169,6 +176,19 @@ function draw(screen: UiScreen, texts: UiTexts, answer: (a: UiAnswer) => void): 
       box.append(el('h2', { textContent: t('error.title') }), el('div', { className: 'problem', role: 'alert', textContent: screen.message }), actions);
       return box;
     }
+    case 'crash': {
+      const text = el('textarea', { maxLength: 4000, placeholder: t('crash.placeholder'), value: screen.text });
+      text.setAttribute('aria-label', t('crash.title'));
+      const cancel = el('button', { type: 'button', className: 'ghost', textContent: t('crash.cancel') });
+      const send = el('button', { type: 'button', textContent: t('crash.send'), disabled: !screen.text.trim() });
+      text.addEventListener('input', () => (send.disabled = !text.value.trim()));
+      cancel.addEventListener('click', () => answer({ kind: 'continue' }));
+      send.addEventListener('click', () => answer({ kind: 'send', text: text.value }));
+      const problem = screen.problem ? el('div', { className: 'problem', role: 'alert', textContent: screen.problem }) : null;
+      const box = card();
+      box.append(el('h2', { textContent: t('crash.title') }), problem ?? '', text, el('p', { className: 'note', textContent: t('crash.note') }), el('div', { className: 'row' }, cancel, send));
+      return box;
+    }
   }
 }
 
@@ -187,7 +207,7 @@ export function domHost(options: { texts?: UiTexts } = {}): UiHost {
       const shell = el('div', { className: 'kw backdrop' }, box);
       shell.addEventListener('keydown', (event) => {
         if (event.key !== 'Tab') return;
-        const focusable = Array.from(box.querySelectorAll<HTMLElement>('button, select, input, a'));
+        const focusable = Array.from(box.querySelectorAll<HTMLElement>('button:not(:disabled), select, input, textarea, a'));
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
         if (event.shiftKey && root.activeElement === first) {
@@ -199,7 +219,7 @@ export function domHost(options: { texts?: UiTexts } = {}): UiHost {
         }
       });
       root.append(shell);
-      box.querySelector<HTMLElement>('select, button')?.focus();
+      box.querySelector<HTMLElement>('textarea, select, button')?.focus();
       return {
         answer,
         close() {
@@ -224,6 +244,28 @@ export function domHost(options: { texts?: UiTexts } = {}): UiHost {
         remove();
       });
       return { answer, close: () => settle('later') };
+    },
+    askCrash() {
+      const { root, remove } = layer();
+      const t = (key: UiTextKey) => textFor(texts, key);
+      let settle: (a: 'tell' | 'later') => void = () => undefined;
+      const answer = new Promise<'tell' | 'later'>((resolve) => (settle = resolve));
+      const later = el('button', { type: 'button', className: 'ghost', textContent: t('crashPrompt.later') });
+      const tell = el('button', { type: 'button', textContent: t('crashPrompt.tell') });
+      later.addEventListener('click', () => settle('later'));
+      tell.addEventListener('click', () => settle('tell'));
+      const timer = setTimeout(() => settle('later'), 20_000);
+      root.append(el('div', { className: 'kw toast', role: 'status' }, el('p', {}, el('strong', { textContent: t('crashPrompt.title') }), t('crashPrompt.body')), el('div', { className: 'actions' }, later, tell)));
+      void answer.then(() => {
+        clearTimeout(timer);
+        remove();
+      });
+      return { answer, close: () => settle('later') };
+    },
+    notice(text: string) {
+      const { root, remove } = layer();
+      root.append(el('div', { className: 'kw toast brief', role: 'status' }, el('p', {}, el('strong', { textContent: text }))));
+      setTimeout(remove, 4_000);
     },
   };
 }

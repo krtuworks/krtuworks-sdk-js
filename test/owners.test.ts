@@ -64,7 +64,7 @@ async function rig(server: FakeServer, store: KrtuStore = memoryStore(), fetchFn
   const opts = resolveOptions({ ...options(server), store, fetch: fetchFn });
   const clock = new Clock();
   const identity = new Identity({ opts, store, fetch: fetchFn, clock });
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const api = new Api(opts, identity, fetchFn, clock);
   const subject = () => identity.player?.subject ?? null;
   return {

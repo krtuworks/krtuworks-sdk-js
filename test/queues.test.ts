@@ -14,7 +14,7 @@ async function signedIn(server: FakeServer, store = memoryStore()) {
   const opts = resolveOptions({ ...options(server), store });
   const clock = new Clock();
   const identity = new Identity({ opts, store, fetch: server.fetch, clock });
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const api = new Api(opts, identity, server.fetch, clock);
   const subject = () => identity.player?.subject ?? null;
   return {
@@ -115,7 +115,7 @@ test('progress made before any account goes to the first player, with nothing lo
   await progress.report('add', 'coins', 3);
   await progress.unlock('tutorial');
   assert.equal((await progress.flush()).stoppedBy, 'signed_out');
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await progress.move('anon', identity.player!.subject);
   assert.equal(await progress.waiting('anon'), 0);
   assert.equal(await progress.waiting(identity.player!.subject), 2);
@@ -202,7 +202,7 @@ test('events made before any account go to the first player', async () => {
   const api = new Api(opts, identity, server.fetch, clock);
   const events = new EventQueue({ opts, store, clock, api, subject: () => identity.player?.subject ?? null });
   events.add({ type: 'screen_view', data: { screen: 'age' } });
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   events.add({ type: 'screen_view', data: { screen: 'menu' } });
   await events.move('anon', identity.player!.subject);
   assert.equal(await events.size('anon'), 0);

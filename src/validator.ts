@@ -74,11 +74,11 @@ const TITLES = {
   cloud_save: 'Wrote a save and read it back',
   progress: 'Sent a progress operation',
   bug_report: 'Sent a test bug report',
-  sentry: 'A test error reached Sentry',
+  crash_report: 'Sent a test crash report',
 } as const;
 type CheckKey = keyof typeof TITLES;
 const ORDER = Object.keys(TITLES) as CheckKey[];
-const RUN: CheckKey[] = ['sign_in', 'session', 'events', 'remote_config', 'cloud_save', 'progress', 'bug_report'];
+const RUN: CheckKey[] = ['sign_in', 'session', 'events', 'remote_config', 'cloud_save', 'progress', 'bug_report', 'crash_report'];
 
 const check = (key: CheckKey, status: ValidationStatus, detail: string | null = null): ValidationCheck => ({ key, title: TITLES[key], status, detail });
 
@@ -125,17 +125,21 @@ function why(err: unknown): string {
  * with what still waits at the end: the game's own SDK on the same store may have sent the validator's
  * item first, so "left this device unrefused" counts as sent.
  */
-async function sendAll(krtu: Krtuworks): Promise<SendResult & { left: { events: number; progress: number; bugReports: number } }> {
+async function sendAll(krtu: Krtuworks): Promise<SendResult & { left: { events: number; progress: number; bugReports: number; crashReports: number } }> {
   const total: SendResult = {
     progress: { applied: 0, stoppedBy: null, values: {} },
+    crashes: { sent: 0, dropped: [] },
     bugs: { sent: 0, dropped: [] },
     events: { sent: 0, rejected: [], stoppedBy: null },
   };
-  let left = { events: 0, progress: 0, bugReports: 0 };
+  let left = { events: 0, progress: 0, bugReports: 0, crashReports: 0 };
   for (let round = 0; round < SENDS; round += 1) {
     const r = await krtu.flush();
     total.progress.applied += r.progress.applied;
     total.progress.stoppedBy = r.progress.stoppedBy;
+    total.crashes.sent += r.crashes.sent;
+    total.crashes.dropped.push(...r.crashes.dropped);
+    total.crashes.stoppedBy = r.crashes.stoppedBy;
     total.bugs.sent += r.bugs.sent;
     total.bugs.dropped.push(...r.bugs.dropped);
     total.bugs.stoppedBy = r.bugs.stoppedBy;
@@ -143,8 +147,8 @@ async function sendAll(krtu: Krtuworks): Promise<SendResult & { left: { events: 
     total.events.rejected.push(...r.events.rejected);
     total.events.stoppedBy = r.events.stoppedBy;
     left = await krtu.waiting();
-    if (!left.events && !left.progress && !left.bugReports) break;
-    if (r.progress.stoppedBy || r.bugs.stoppedBy || r.events.stoppedBy) break;
+    if (!left.events && !left.progress && !left.bugReports && !left.crashReports) break;
+    if (r.progress.stoppedBy || r.crashes.stoppedBy || r.bugs.stoppedBy || r.events.stoppedBy) break;
   }
   return { ...total, left };
 }
@@ -168,7 +172,6 @@ export async function validate(options: ValidateOptions): Promise<ValidationRepo
   results.set('build', check('build', buildOk ? 'PASSED' : 'FAILED', buildOk ? null : 'build is the app version, like 1.4.2 or 1.4.2+381 (letters, digits, . _ + -, at most 64)'));
   const platform = platformProblems(options.platform, clientKind, options.redirectUri);
   results.set('platform', check('platform', platform.length ? 'FAILED' : 'PASSED', platform.length ? platform.join('; ') : null));
-  results.set('sentry', check('sentry', 'SKIPPED', 'Sentry is not set up yet.'));
   if (config.length || !buildOk) {
     for (const key of RUN) results.set(key, check(key, 'SKIPPED', 'Fix the config and the build first.'));
     return report();
@@ -258,6 +261,16 @@ export async function validate(options: ValidateOptions): Promise<ValidationRepo
       if (dropped) return check('bug_report', 'FAILED', dropped.code);
       const not = sentOrWhy(sent.sent, left.bugReports, sent.stoppedBy);
       return not ? check('bug_report', 'FAILED', not) : null;
+    });
+    await step('crash_report', async () => {
+      if (!modules.crashReports) return check('crash_report', 'SKIPPED', 'The crashReports module is off in TEST.');
+      const made = await k.reportCrash(new Error('A test crash from the Krtuworks validator'), { handled: true });
+      if (!made) return check('crash_report', 'FAILED', 'The crash was not kept on this device.');
+      const { crashes: sent, left } = await sendAll(k);
+      const dropped = sent.dropped.find((d) => d.reportId === made.reportId && d.part === 'report');
+      if (dropped) return check('crash_report', 'FAILED', dropped.code);
+      const not = sentOrWhy(sent.sent, left.crashReports, sent.stoppedBy);
+      return not ? check('crash_report', 'FAILED', not) : null;
     });
     await step('remote_config', async () => {
       await k.refreshConfig();

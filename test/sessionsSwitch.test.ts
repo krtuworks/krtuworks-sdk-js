@@ -20,7 +20,7 @@ test('the sessions switch takes effect on the next config read: on opens a sessi
   });
   const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
   await krtu.refreshConfig();
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   await krtu.flush();
   assert.equal(server.count('POST', '/v1/sessions'), 0, 'off at the start: no session');
@@ -64,7 +64,7 @@ test("a config read leaves a refused session open to its wait: the server's Retr
       : { status: 201, json: { session: { id: `ses_${'a'.repeat(20)}`, startedAt: new Date().toISOString() }, heartbeatSeconds: 60, serverTime: new Date().toISOString() } },
   );
   const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   await new Promise((r) => setTimeout(r, 30));
   const refused = server.count('POST', '/v1/sessions');
@@ -105,7 +105,7 @@ test('a failed open waiting for its retry does not open once the module is off o
       : { status: 201, json: { session: { id: `ses_${'a'.repeat(20)}`, startedAt: new Date().toISOString() }, heartbeatSeconds: 60, serverTime: new Date().toISOString() } },
   );
   const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   await new Promise((r) => setTimeout(r, 30));
   const refused = server.count('POST', '/v1/sessions');
@@ -157,7 +157,7 @@ for (const scenario of ['module', 'build'] as const) {
         return { status: 201, json: { session: { id: `ses_${'l'.repeat(20)}`, startedAt: new Date().toISOString() }, heartbeatSeconds: 0.05, serverTime: new Date().toISOString() } };
       });
       const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
-      await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+      await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(server.count('POST', '/v1/sessions'), 1, 'the open is on its way');
 

@@ -19,7 +19,7 @@ test('a new guest needs the age screen; control: with it the key signs a proof t
   const { identity } = identityOn(server);
   await assert.rejects(identity.signInAsGuest(), (e: unknown) => isKrtuworksError(e, 'birth_date_required'));
   assert.equal(server.count('POST', '/oidc/token'), 0, 'nothing reached the token endpoint without the age screen');
-  const player = await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  const player = await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   assert.equal(player.kind, 'guest');
   assert.equal(player.subject, 'pw_guest_aaaaaaaaaaaa');
   const grant = server.calls.find((c) => c.form?.get('grant_type')?.includes('device-key'))!;
@@ -53,7 +53,7 @@ test('a device clock an hour off still signs inside the server minute (iat from 
   Date.now = () => realNow() - 3_600_000;
   try {
     const { identity } = identityOn(server);
-    await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+    await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   } finally {
     Date.now = realNow;
   }
@@ -67,7 +67,7 @@ test('the same known key signs in again without the age screen (control: the gue
   guestRoutes(server);
   const store = memoryStore();
   const first = identityOn(server, store).identity;
-  await first.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await first.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await first.signOut();
   const again = await identityOn(server, store).identity.signInAsGuest();
   assert.equal(again.subject, 'pw_guest_aaaaaaaaaaaa');
@@ -80,7 +80,7 @@ test('two refreshes at once spend the refresh token once; both callers get the n
   const server = new FakeServer();
   guestRoutes(server);
   const { identity } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const [a, b] = await Promise.all([identity.accessToken(true), identity.accessToken(true)]);
   assert.equal(a, b);
   assert.equal(server.calls.filter((c) => c.form?.get('grant_type') === 'refresh_token').length, 1);
@@ -91,7 +91,7 @@ test('a second tab that already refreshed is used instead of spending the token 
   guestRoutes(server);
   const store = memoryStore();
   const tabA = identityOn(server, store).identity;
-  await tabA.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await tabA.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const tabB = identityOn(server, store).identity;
   await tabB.load();
   const stale = await tabA.accessToken();
@@ -109,7 +109,7 @@ test('a sign-out in another tab is told to this tab once (control: a tab that wa
   server.on('POST', '/oidc/token/revocation', () => ({ status: 200 }));
   const store = memoryStore();
   const tabA = identityOn(server, store).identity;
-  await tabA.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await tabA.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const tabB = identityOn(server, store).identity;
   await tabB.load();
   const heardA: string[] = [];
@@ -129,7 +129,7 @@ test('a refresh refused as account_merged signs out and keeps the player waiting
   const server = new FakeServer();
   guestRoutes(server);
   const { identity } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   server.on('POST', '/oidc/token', () => ({ status: 400, json: { error: 'invalid_grant', error_description: 'account_merged' } }));
   const changes: string[] = [];
   identity.onChange((c) => changes.push(c.type));
@@ -143,7 +143,7 @@ test('a frozen app keeps the tokens (control: a revoked one signs a guest in aga
   const server = new FakeServer();
   guestRoutes(server);
   const { identity } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const guestToken = server.calls.length;
   let refused = 'app_suspended';
   server.on('POST', '/oidc/token', (call) =>
@@ -167,7 +167,7 @@ test('a guest made in the background is not used when the player started a sign-
     await gate;
     return { json: { nonce: 'n'.repeat(43), expires_in: 60 } };
   });
-  const guest = identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  const guest = identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await new Promise((r) => setTimeout(r, 10));
   // beginSignIn takes the same lock: bump the epoch from the store directly, as another tab would.
   const meta = await identity.meta();
@@ -182,7 +182,7 @@ test('sign-in: the address carries PKCE S256, consent, the resource and the gues
   const server = new FakeServer();
   guestRoutes(server);
   const { identity } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const url = new URL(await identity.beginSignIn());
   const q = url.searchParams;
   assert.equal(url.origin + url.pathname, 'https://id.krtuworks.com/oidc/auth');
@@ -224,7 +224,7 @@ test('signing in to another account leaves the guest waiting for the merge check
   const server = new FakeServer();
   guestRoutes(server);
   const { identity } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const q = new URL(await identity.beginSignIn()).searchParams;
   server.on('POST', '/oidc/token', () => ({ json: tokenAnswer('pw_acct_bbbbbbbbbbbb', { nonce: q.get('nonce') }) }));
   await identity.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
@@ -235,7 +235,7 @@ test('a sign-out while the guest proof is awaited wins: the slow sign-in does no
   const server = new FakeServer();
   guestRoutes(server);
   const { identity, store } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   server.on('POST', '/oidc/device-key/challenge', async () => {
@@ -250,7 +250,7 @@ test('a sign-out while the guest proof is awaited wins: the slow sign-in does no
   await assert.rejects(slow, (e: unknown) => isKrtuworksError(e, 'context_changed'));
   assert.equal((await identity.meta()).epoch, afterSignOut, 'the sign-out stays the latest decision');
   assert.deepEqual(await store.keys('krtu:buried.test.web:signin:'), [], 'no pending sign-in was kept');
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const q = new URL(await identity.beginSignIn()).searchParams;
   assert.ok(q.get('krtu_guest'), 'control: with no change meanwhile the sign-in starts and carries the guest');
 });
@@ -259,7 +259,7 @@ test('a guest that cannot be carried stops the sign-in: nothing is stored, no ad
   const server = new FakeServer();
   guestRoutes(server);
   const { identity, store } = identityOn(server);
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const epoch = (await identity.meta()).epoch;
   server.on('POST', '/oidc/device-key/challenge', () => ({ status: 503, json: { error: 'temporarily_unavailable' } }));
   await assert.rejects(identity.beginSignIn(), (e: unknown) => isKrtuworksError(e, 'guest_carry_failed') && (e as Error).cause instanceof Error);

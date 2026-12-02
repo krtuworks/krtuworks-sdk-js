@@ -32,7 +32,9 @@ export type UiScreen =
   | { kind: 'terms'; termsUrl: string; privacyUrl: string }
   | { kind: 'underage' }
   | { kind: 'conflict'; slot: string; cards: [SaveCard, SaveCard] }
-  | { kind: 'error'; message: string; retry: boolean };
+  | { kind: 'error'; message: string; retry: boolean }
+  /** "What happened?" after the game closed unexpectedly; `problem` is why the last answer did not go, `text` what the player had written. */
+  | { kind: 'crash'; problem: string | null; text: string };
 
 export type UiAnswer =
   | { kind: 'birth'; year: number; month: number; day: number; accepted: boolean }
@@ -41,7 +43,8 @@ export type UiAnswer =
   | { kind: 'offline' }
   | { kind: 'keep'; card: 0 | 1 }
   | { kind: 'retry' }
-  | { kind: 'continue' };
+  | { kind: 'continue' }
+  | { kind: 'send'; text: string };
 
 export interface UiDialog {
   readonly answer: Promise<UiAnswer>;
@@ -53,6 +56,10 @@ export interface UiHost {
   show(screen: UiScreen): UiDialog;
   /** The "link a Krtuworks ID" prompt in a corner; it never stops the game. */
   remind(): { readonly answer: Promise<'link' | 'later'>; close(): void };
+  /** "The game closed unexpectedly" in a corner; without it the question is never asked. */
+  askCrash?(): { readonly answer: Promise<'tell' | 'later'>; close(): void };
+  /** A short line that goes by itself ("Sent. Thanks."). */
+  notice?(text: string): void;
 }
 
 /** Small values the components keep between launches (the day a child turns 13). */
@@ -74,6 +81,8 @@ export interface UiOptions {
   guests?: boolean;
   /** Shows the "link a Krtuworks ID" prompt when the SDK says it is time (default true). */
   linkReminder?: boolean;
+  /** After the game closed unexpectedly in front of the player, asks what they were doing (default true). */
+  askAfterCrash?: boolean;
   /** Reads a save's bytes into what its card shows (chapter, play time, a picture). */
   describeSave?: (slot: string, bytes: Uint8Array) => SaveSummary | null | Promise<SaveSummary | null>;
   memory?: UiMemory;
@@ -90,6 +99,9 @@ export type EnsureResult =
 export type ChooseResult = { kept: 'here'; version: FileVersion } | { kept: 'there'; version: FileVersion; bytes: Uint8Array };
 
 const UNDERAGE_KEY = 'krtu:ui:underageUntil';
+/** The crashed launch the question was last asked about: once per crash. */
+const CRASH_ASKED_KEY = 'krtu:ui:crashAsked';
+const CRASH_TEXT = 4000;
 
 /** The sentence an error screen shows for `err`, and whether trying again can help. */
 export function errorScreen(err: unknown, texts: UiTexts, locale: string): { message: string; retry: boolean } {
@@ -130,6 +142,7 @@ export class KrtuworksUi {
   private readonly memory: UiMemory;
   private readonly now: () => Date;
   private reminding = false;
+  private askingCrash = false;
   private readonly unsubscribe: () => void;
 
   constructor(
@@ -154,6 +167,12 @@ export class KrtuworksUi {
    * the answer says so and the game keeps going offline.
    */
   async ensurePlayer(): Promise<EnsureResult> {
+    const result = await this.ensure();
+    if (result.status === 'signedIn') void this.askAfterCrash().catch(() => undefined);
+    return result;
+  }
+
+  private async ensure(): Promise<EnsureResult> {
     const returned = await this.finishReturn();
     if (returned) return returned;
     if (this.client.player) return { status: 'signedIn', player: this.client.player };
@@ -283,6 +302,48 @@ export class KrtuworksUi {
       if ((await prompt.answer) === 'link') await this.signIn();
     } finally {
       this.reminding = false;
+    }
+  }
+
+  /**
+   * After a launch that ended in front of its player: asks in a corner what they were doing and sends
+   * the answer as a CRASH bug report, which the crash's issue lists. Once per crash; not in a crash loop,
+   * not for another player than the one who was playing, not while bug reports are off.
+   */
+  async askAfterCrash(): Promise<'sent' | 'skipped' | 'cancelled'> {
+    const last = this.client.crashedLastTime;
+    const player = this.client.player;
+    if (this.options.askAfterCrash === false || !this.host.askCrash || !last || last.crashLoop || !player) return 'skipped';
+    if (last.subject !== null && last.subject !== player.subject) return 'skipped';
+    if (!this.client.modules().bugReports || this.askingCrash || this.memory.get(CRASH_ASKED_KEY) === last.at) return 'skipped';
+    this.askingCrash = true;
+    this.memory.set(CRASH_ASKED_KEY, last.at);
+    // The question is about this player's crash: whoever plays when the corner or the form is answered,
+    // the words are this player's, never shown to or sent for another.
+    const owner = player.subject;
+    try {
+      if ((await this.host.askCrash().answer) !== 'tell') return 'cancelled';
+      let problem: string | null = null;
+      let written = '';
+      for (;;) {
+        if (this.playerSubject() !== owner) return 'cancelled';
+        const answer = await this.once({ kind: 'crash', problem, text: written });
+        if (answer.kind !== 'send' || this.playerSubject() !== owner) return 'cancelled';
+        const text = answer.text.trim().slice(0, CRASH_TEXT);
+        if (!text) continue;
+        written = answer.text;
+        try {
+          await this.client.reportBug({ category: 'CRASH', description: text, ...(last.sessionId ? { crashSessionId: last.sessionId } : {}) });
+          this.host.notice?.(this.t('crash.sent'));
+          return 'sent';
+        } catch (err) {
+          const code = isKrtuworksError(err) ? err.code : '';
+          if (code === 'module_disabled') return 'cancelled';
+          problem = code === 'too_many_reports' ? this.t('crash.waiting') : this.t('error.generic');
+        }
+      }
+    } finally {
+      this.askingCrash = false;
     }
   }
 

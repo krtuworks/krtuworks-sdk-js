@@ -4,6 +4,24 @@ All notable changes to `@krtuworks/sdk`. Versions follow semantic versioning; a 
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-02
+
+### Added
+- Crash reports (the `crashReports` module). Errors the page does not catch (`error`, `unhandledrejection`) are reported by the SDK; `reportCrash(error, {handled, level, position})` reports one the game caught. The crash itself (its type, message, stack, device, memory, build) always goes; the level, the place, the last events and log lines only while the player's statistics are on. A report waits on the device and is sent when it can be, like a bug report.
+- `crashCanvas` option: with the game's canvas a crash report carries a picture of the screen and the last 15 seconds as small frames, while the player's statistics and the studio's crash media are on. A frame older than 15 seconds (after time in the background) is left out, and so is a picture drawn while another player signed in.
+- Hangs: a main loop that stops for the studio's threshold (5 seconds by default) while the page is in front is reported.
+- `crashedLastTime`: how the last launch ended when the page ended in front of the player without closing; reported as out of memory when the heap was at its limit, and `crashLoop` when two launches in a row ended so within their first 30 seconds.
+- `myCrashes()` and `onCrashFixed(listener)`: the player's crash issues and the build a fix shipped in, told once.
+- The validator sends a test crash (`crash_report`).
+- `crashedLastTime.subject` and `crashedLastTime.sessionId`: the player and the session of the launch that ended (null when there was none).
+- `reportBug({crashSessionId})`: names the session that ended in a crash a report is about; the crash's issue lists it.
+- Ready-made screens (`@krtuworks/sdk/ui`): after the game closed unexpectedly in front of the player, the next launch asks in a corner what they were doing; the answer goes as a `CRASH` bug report. Once per crash, not in a crash loop, not while bug reports are off. Turn it off with `askAfterCrash: false`; a game drawing its own screens gets it by giving its host `askCrash()` (and `notice(text)` for "Sent. Thanks.").
+
+### Changed
+- A new guest accepts the current terms `TERMS:v1 PRIVACY:v2` (the Privacy Notice's version 2). A new guest of an earlier SDK version is refused with `terms_required`, which names them; a device that already played is not asked again.
+- The validator's `sentry` check is now `crash_report`.
+- `flush()` also sends crash reports (`SendResult.crashes`), and `waiting()` counts them (`crashReports`).
+
 ## 1.0.24 - 2026-11-29
 
 ### Changed

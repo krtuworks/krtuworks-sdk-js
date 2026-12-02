@@ -1,6 +1,7 @@
 import type { Api } from './api.js';
 import { KrtuworksError } from './errors.js';
 import { GAME_MODULES, MODULES, type Module, type ResolvedOptions } from './config.js';
+import type { CrashSettings } from './crashes.js';
 import type { KrtuStore } from './store.js';
 
 export interface Switch {
@@ -20,6 +21,8 @@ export interface RemoteConfigValue {
     modules?: Partial<Record<Module, boolean>>;
   };
   switches: Switch[];
+  /** The studio's crash settings (a server before them sends none). */
+  crash?: CrashSettings;
   serverTime: string;
 }
 
@@ -86,6 +89,16 @@ export class RemoteConfig {
   switchForBuild(): Switch | null {
     const mine = (this.value?.switches ?? []).filter((s) => s.build === '*' || s.build === this.opts.build);
     return mine.find((s) => s.mode === 'ALL') ?? mine.find((s) => s.mode === 'TELEMETRY') ?? null;
+  }
+
+  /** What the SDK captures around a crash: the studio's settings, the server's defaults before any are read. */
+  crashSettings(): CrashSettings {
+    const c = this.value?.crash;
+    return {
+      media: c?.media !== false,
+      framesPerSecond: c?.framesPerSecond === 2 ? 2 : 1,
+      hangSeconds: typeof c?.hangSeconds === 'number' && c.hangSeconds >= 2 && c.hangSeconds <= 30 ? c.hangSeconds : 5,
+    };
   }
 
   get<T = unknown>(key: string, fallback?: T): T | undefined {

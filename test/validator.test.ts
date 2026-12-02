@@ -19,6 +19,7 @@ interface ServerState {
   stored: Uint8Array | null;
   ops: any[];
   reports: any[];
+  crashes: any[];
   sessionOpen: (call: any) => Reply;
   readBack: (stored: Uint8Array) => Uint8Array;
 }
@@ -30,6 +31,7 @@ function fakeApi(server: FakeServer, over: Partial<ServerState> = {}): ServerSta
     stored: null,
     ops: [],
     reports: [],
+    crashes: [],
     sessionOpen: () => ({ status: 201, json: { session: { id: 'ses_aaaaaaaaaaaaaaaaaaaa', startedAt: new Date().toISOString() }, heartbeatSeconds: 60 } }),
     readBack: (stored) => stored,
     ...over,
@@ -70,6 +72,10 @@ function fakeApi(server: FakeServer, over: Partial<ServerState> = {}): ServerSta
   server.on('POST', '/v1/me/bug-reports', (call) => {
     d.reports.push(call.json);
     return { status: 201, json: { created: true, report: { id: 'bug_aaaaaaaaaaaaaaaaaaaa' } } };
+  });
+  server.on('POST', '/v1/me/crashes', (call) => {
+    d.crashes.push(call.json);
+    return { status: 201, json: { created: true, report: { id: 'crr_aaaaaaaaaaaaaaaaaaaa', issue: { id: 'crs_aaaaaaaaaaaaaaaaaaaa', status: 'NEW', fixedIn: null }, wants: { screenshot: false, replay: false, dump: false } } } };
   });
   return d;
 }
@@ -131,11 +137,11 @@ test('the TEST round passes every check the server counts, each call naming the 
   assert.equal(report.build, '1.0.0');
   assert.deepEqual(
     report.checks.map((c) => c.key),
-    ['config', 'build', 'platform', 'sign_in', 'session', 'events', 'remote_config', 'cloud_save', 'progress', 'bug_report', 'sentry'],
+    ['config', 'build', 'platform', 'sign_in', 'session', 'events', 'remote_config', 'cloud_save', 'progress', 'bug_report', 'crash_report'],
   );
   assert.deepEqual(statuses(report.checks), {
     config: 'PASSED', build: 'PASSED', platform: 'PASSED', sign_in: 'PASSED', session: 'PASSED', events: 'PASSED',
-    remote_config: 'PASSED', cloud_save: 'PASSED', progress: 'PASSED', bug_report: 'PASSED', sentry: 'SKIPPED',
+    remote_config: 'PASSED', cloud_save: 'PASSED', progress: 'PASSED', bug_report: 'PASSED', crash_report: 'PASSED',
   });
   assert.equal(server.count('POST', '/v1/sessions'), 1);
   assert.equal(server.count('POST', '/v1/sessions/ses_aaaaaaaaaaaaaaaaaaaa/heartbeat'), 1);
@@ -144,6 +150,7 @@ test('the TEST round passes every check the server counts, each call naming the 
   assert.equal(server.calls.find((c) => c.method === 'PUT')!.headers.get('if-none-match'), '*', 'an empty slot is written as new');
   assert.deepEqual(d.ops.map((o) => [o.type, o.key]), [['unlock', 'first_win']]);
   assert.equal(d.reports[0].category, 'OTHER');
+  assert.deepEqual([d.crashes[0].kind, d.crashes[0].handled, d.crashes[0].exceptionType, d.crashes[0].message], ['EXCEPTION', true, 'Error', 'A test crash from the Krtuworks validator']);
   const reads = server.calls.filter((c) => c.path === '/v1/apps/buried/config');
   assert.ok(reads.length >= 2);
   for (const read of reads) assert.equal(read.query.get('build'), '1.0.0');
@@ -170,7 +177,7 @@ test('the same TEST guest comes back on the next run (control: the first run mad
 
 test('a module the owner switched off is skipped, not failed (control: the module that is on still runs)', async () => {
   const server = new FakeServer();
-  fakeApi(server, { config: { modules: { sessions: false, cloudSave: false, achievements: false, bugReports: false } } });
+  fakeApi(server, { config: { modules: { sessions: false, cloudSave: false, achievements: false, bugReports: false, crashReports: false } } });
   const report = await validate(opts(server));
   assert.equal(report.ok, true);
   const s = statuses(report.checks);
@@ -178,9 +185,11 @@ test('a module the owner switched off is skipped, not failed (control: the modul
   assert.equal(s.cloud_save, 'SKIPPED');
   assert.equal(s.progress, 'SKIPPED');
   assert.equal(s.bug_report, 'SKIPPED');
+  assert.equal(s.crash_report, 'SKIPPED');
   assert.equal(s.events, 'PASSED');
   assert.equal(server.count('POST', '/v1/sessions'), 0);
   assert.equal(server.count('POST', '/v1/me/bug-reports'), 0);
+  assert.equal(server.count('POST', '/v1/me/crashes'), 0);
 });
 
 test("a server refusal fails its own check with the server's code, the rest still run", async () => {

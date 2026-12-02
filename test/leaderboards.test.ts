@@ -16,7 +16,7 @@ async function signedIn(server: FakeServer) {
   const opts = resolveOptions({ ...options(server), store });
   const clock = new Clock();
   const identity = new Identity({ opts, store, fetch: server.fetch, clock });
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const api = new Api(opts, identity, server.fetch, clock);
   return { identity, progress: new ProgressQueue({ opts, store, api, subject: () => identity.player?.subject ?? null }) };
 }
@@ -186,7 +186,7 @@ async function client(server: FakeServer) {
   guestRoutes(server);
   server.on('GET', '/v1/apps/buried/config', () => ({ json: { appId: 'app_x', environment: 'TEST', platform: 'WEB', version: '1.0', config: {}, switches: [], serverTime: new Date().toISOString() } }));
   const krtu = await Krtuworks.initialize(options(server, { locale: 'tr' }));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   return krtu;
 }

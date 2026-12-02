@@ -16,7 +16,7 @@ async function rig(server: FakeServer) {
   const opts = resolveOptions({ ...options(server), store });
   const clock = new Clock();
   const identity = new Identity({ opts, store, fetch: server.fetch, clock });
-  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const changes: IdentityChange[] = [];
   identity.onChange((change) => changes.push(change));
   return { api: new Api(opts, identity, server.fetch, clock), identity, changes };

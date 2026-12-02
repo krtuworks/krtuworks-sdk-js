@@ -141,7 +141,7 @@ export function guestRoutes(server: FakeServer, sub = 'pw_guest_aaaaaaaaaaaa'): 
       if (!ok) return { status: 400, json: { error: 'invalid_grant', error_description: 'The device key proof was refused: signature.' } };
       if (!known.has(payload.key_thumbprint)) {
         if (!call.form!.get('birth_date')) return { status: 400, json: { error: 'invalid_birth_date', error_description: 'Enter a valid date of birth.' } };
-        if (call.form!.get('accepted_terms') !== 'TERMS:v1 PRIVACY:v1') return { status: 400, json: { error: 'terms_required', error_description: 'Accept the current terms: TERMS:v2 PRIVACY:v1.' } };
+        if (call.form!.get('accepted_terms') !== 'TERMS:v1 PRIVACY:v2') return { status: 400, json: { error: 'terms_required', error_description: 'Accept the current terms: TERMS:v2 PRIVACY:v1.' } };
         known.add(payload.key_thumbprint);
       }
       return { json: tokenAnswer(sub) };

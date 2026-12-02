@@ -1,5 +1,6 @@
 export { AVATAR_REPORT_REASONS, type AvatarReportReason } from './avatarReports.js';
 export { BUG_CATEGORIES, type BugCategory, type BugFlushResult, type BugReportInput, type BugReportView } from './bugs.js';
+export type { CrashedLastTime, CrashFlushResult, CrashIssueView, CrashReportInput, CrashSettings } from './crashes.js';
 export {
   Krtuworks,
   type Gate,

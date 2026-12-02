@@ -19,7 +19,7 @@ import { send } from '../src/transport.js';
 import { KrtuworksUi, errorScreen, type UiAnswer, type UiHost, type UiScreen } from '../src/ui/core.js';
 import { FakeServer, guestRoutes, options, type Reply } from './fakeServer.js';
 
-const TERMS = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' };
+const TERMS = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' };
 const A = 'pw_guest_aaaaaaaaaaaa';
 const UPLOADS = 'krtu:buried.test.web:upload:';
 const BUGS = 'krtu:buried.test.web:bugs:';

@@ -32,7 +32,7 @@ test('a module the owner switched off makes no event (control: an event of a mod
   acceptEvents(server, sent);
   const krtu = await Krtuworks.initialize(options(server));
   await krtu.refreshConfig();
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   assert.equal(krtu.track('economy', { direction: 'earn', currency: 'gold', amount: 5 }), false);
   assert.equal(krtu.track('screen_view', { screen: 'shop' }), true);
@@ -51,7 +51,7 @@ test("an app that is not a game keeps no levels or deaths and has no game module
     const base = options(server);
     const krtu = await Krtuworks.initialize({ ...base, config: { ...base.config, ...(type ? { type } : {}) } });
     await krtu.refreshConfig();
-    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
     await krtu.ready();
     await krtu.level.start({ level: '1-1' });
     const died = krtu.death('spikes');
@@ -127,7 +127,7 @@ test('a player who turned statistics off makes no events; progress still goes', 
     return { json: { results: call.json.ops.map((o: any) => ({ opId: o.opId, status: 'applied', type: o.type, key: o.key, value: o.value })) } };
   });
   const krtu = await Krtuworks.initialize(options(server));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   assert.equal(krtu.track('button', { name: 'x' }), false);
   await krtu.incrementStat('coins', 4);
@@ -148,7 +148,7 @@ test('the session opens once per player and its id rides on the events', async (
     json: { session: { id: 'ses_aaaaaaaaaaaaaaaaaaaa', startedAt: new Date().toISOString() }, heartbeatSeconds: 60, serverTime: new Date().toISOString(), echo: call.json },
   }));
   const krtu = await Krtuworks.initialize(options(server, { sessions: true, device: { os: 'Linux', screenWidth: 1920, screenHeight: 1080 } }));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   krtu.track('screen_view', { screen: 'menu' });
   await krtu.flush();
@@ -183,7 +183,7 @@ test("a merged account's waiting queue moves only when the server confirms the m
   const settled: string[] = [];
   const krtu = await Krtuworks.initialize(options(server, { store }));
   krtu.onMergeSettled((m) => settled.push(m.previousSubject));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   assert.equal(sent.length, 0, 'not confirmed: the queue waits for its own account');
   assert.deepEqual(settled, []);
@@ -210,7 +210,7 @@ test('a save answered 202 is asked about until final; a relaunch finishes a lost
   server.on('GET', `/v1/apps/buried/files`, () => ({ json: { slots: [{ key: 'save-1', kind: 'SAVE', name: 'Save', retired: false, file: version, conflict: null, devices: [] }], limits: {} } }));
   const store = memoryStore();
   const krtu = await Krtuworks.initialize(options(server, { store }));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   // The status route is per upload id: PENDING once more, then ACTIVATED.
   const statusRoute = (id: string) =>
@@ -252,7 +252,7 @@ test('a guest is reminded to link a Krtuworks ID at the first achievement, once 
   const store = memoryStore();
   const krtu = await Krtuworks.initialize(options(server, { store }));
   await krtu.refreshConfig();
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   const reasons: string[] = [];
   krtu.onLinkReminder((r) => reasons.push(r));
@@ -267,7 +267,7 @@ test('a guest is reminded to link a Krtuworks ID at the first achievement, once 
   acceptEvents(off, []);
   const quiet = await Krtuworks.initialize(options(off));
   await quiet.refreshConfig();
-  await quiet.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await quiet.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   const none: string[] = [];
   quiet.onLinkReminder((r) => none.push(r));
   await quiet.unlockAchievement('first_win');
@@ -283,7 +283,7 @@ test('a save still being written when the player changes ends with context_chang
   acceptEvents(server, []);
   server.on('PUT', '/v1/apps/buried/files/save-1', (call) => ({ status: 202, json: { uploadId: call.headers.get('idempotency-key'), status: 'PENDING', file: null, code: null } }));
   const krtu = await Krtuworks.initialize(options(server));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   const saving = krtu.files.save('save-1', new Uint8Array([1]), { base: null });
   await new Promise((r) => setTimeout(r, 50));
@@ -306,7 +306,7 @@ test('a read that a newer local save overtook says so', async () => {
   });
   server.on('PUT', '/v1/apps/buried/files/save-1', () => ({ status: 409, json: { error: { code: 'file_conflict', message: 'x' } } }));
   const krtu = await Krtuworks.initialize(options(server));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   const reading = krtu.files.read('save-1');
   await new Promise((r) => setTimeout(r, 20));
@@ -331,7 +331,7 @@ test('a platform sync answers what to clear there (support took it back); contro
       return { json: { ...answer, serverTime: new Date().toISOString() } };
     });
     const krtu = await Krtuworks.initialize(options(server));
-    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
     await krtu.ready();
     const synced = await krtu.syncPlatformAchievements(['ACH_STEAM_ONLY', 'ACH_TAKEN_BACK']);
     assert.deepEqual(sentUnlocked, ['ACH_STEAM_ONLY', 'ACH_TAKEN_BACK']);
@@ -357,7 +357,7 @@ test("a platform sync names the open session (the server mirrors only with the a
     return { json: { unlockedHere: [], toPlatform: [], toClear: [], serverTime: new Date().toISOString() } };
   });
   const krtu = await Krtuworks.initialize(options(server, { sessions: true }));
-  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await krtu.ready();
   await krtu.syncPlatformAchievements([]);
   assert.equal(bodies[0].sessionId, 'ses_bbbbbbbbbbbbbbbbbbbb');
@@ -375,7 +375,7 @@ test("a platform sync names the open session (the server mirrors only with the a
     return { json: { unlockedHere: [], toPlatform: [], toClear: [], serverTime: new Date().toISOString() } };
   });
   const plain = await Krtuworks.initialize(options(quiet));
-  await plain.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+  await plain.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
   await plain.ready();
   await plain.syncPlatformAchievements([]);
   assert.equal('sessionId' in quietBodies[0], false);
@@ -399,7 +399,7 @@ test("another tab's different player taken up on a refresh is an identity change
     });
     const store = memoryStore();
     const tab1 = await Krtuworks.initialize(options(server, { store, sessions: true }));
-    await tab1.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+    await tab1.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
     await tab1.ready();
     assert.deepEqual(sessionFor, [A]);
     const changes: Array<{ type: string; subject?: string }> = [];
@@ -433,7 +433,7 @@ test("another tab's different player taken up on a refresh is an identity change
   }
 });
 
-const GUEST = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' };
+const GUEST = { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' };
 
 /** From now on the device's guest key signs in as `sub` (another player on the same device). */
 function signInAs(server: FakeServer, sub: string): void {

@@ -61,7 +61,7 @@ test('a game sends a position sample with its seconds and place under the positi
       const base = options(server);
       const krtu = await Krtuworks.initialize({ ...base, config: { ...base.config, ...(type ? { type } : {}) } });
       await krtu.refreshConfig();
-      await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v1' });
+      await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
       await krtu.ready();
       assert.equal(krtu.samplePosition(at), false, `${name}: the first report starts the clock`);
       now += 4_000;

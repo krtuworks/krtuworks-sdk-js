@@ -21,6 +21,8 @@ export interface BugReportInput {
   position?: EventPosition;
   /** The frame rate now; the last one the performance family told when not given. */
   fps?: number;
+  /** The session that ended in a crash this answers "What happened?" about (`crashedLastTime.sessionId`): the crash's issue lists the report. */
+  crashSessionId?: string;
 }
 
 /** A report as its player sees it: never the notes, the assignee or the labels. */
@@ -123,6 +125,8 @@ export function reportBody(
   if (position && (typeof position.area !== 'string' || !position.area || position.area.length > 100 || !Number.isFinite(position.x) || !Number.isFinite(position.y))) {
     throw refused('position is {area, x, y, z?}');
   }
+  const crashSessionId = input.crashSessionId;
+  if (crashSessionId !== undefined && (typeof crashSessionId !== 'string' || !/^ses_[0-9a-z]{20}$/.test(crashSessionId))) throw refused('crashSessionId is a session id (ses_…)');
   let events = context.events;
   while (events.length && (JSON.stringify(events).length > EVENTS_CHARS || jsonBytes(events) > EVENTS_BYTES)) events = events.slice(1);
   // The log keeps its newest lines.
@@ -145,6 +149,7 @@ export function reportBody(
     ...(fps !== null ? { fps: Math.round(fps * 10) / 10 } : {}),
     ...(events.length ? { events } : {}),
     ...(log ? { log } : {}),
+    ...(crashSessionId ? { crashSessionId } : {}),
   };
 }
 
