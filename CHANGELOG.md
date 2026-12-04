@@ -4,6 +4,11 @@ All notable changes to `@krtuworks/sdk`. Versions follow semantic versioning; a 
 
 ## Unreleased
 
+## 1.1.1 - 2026-12-04
+
+### Changed
+- No change in this package: the SDK packages share one version, and this one fixes the Unity package.
+
 ## 1.1.0 - 2026-12-02
 
 ### Added
