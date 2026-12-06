@@ -1,3 +1,4 @@
+import { Announcements, type AnnouncementsFlushResult } from './announcements.js';
 import { Api } from './api.js';
 import { avatarReportBody, type AvatarReportReason } from './avatarReports.js';
 import { BugReports, type BugFlushResult, type BugReportInput, type BugReportView } from './bugs.js';
@@ -9,6 +10,7 @@ import { ANON, EventQueue, type EventPosition, type FlushResult } from './events
 import type { Family, FamilyData } from './families.js';
 import { Files } from './files.js';
 import { Identity, type IdentityChange, type Player } from './identity.js';
+import { Economy } from './economy.js';
 import { Entitlements, type Entitlement } from './entitlements.js';
 import { PositionSampler } from './positions.js';
 import { Presence, type PresenceResult } from './presence.js';
@@ -137,6 +139,7 @@ export interface SendResult {
   crashes: CrashFlushResult;
   bugs: BugFlushResult;
   events: FlushResult;
+  announcements: AnnouncementsFlushResult;
 }
 
 const FLUSH_MS = 30_000;
@@ -168,11 +171,25 @@ export class Krtuworks {
   private readonly crashes: CrashReports;
   private readonly presence: Presence;
   private readonly licences: Entitlements;
+  /**
+   * The player's economy in this app: inventory, catalog, purchases and token fills. A web game reads and
+   * fills; it cannot start a real-money purchase (that needs a platform session, Steam, a browser cannot prove).
+   */
+  readonly economy: Economy;
+  /**
+   * The app's announcements: the window's pages at a cold launch, the "Announcements" section, the unread badge
+   * and what the player did with them (queued on the device, sent with the rest).
+   */
+  readonly announcements: Announcements;
   private readonly positions: PositionSampler;
   private readonly fetchFn: typeof fetch;
   private optedOut = false;
   /** Bumped by each read, set and player change: a read that is overtaken leaves the choice alone. */
   private optOutTurn = 0;
+  /** The statistics choice's version as last read from the server (announcement events carry it); null: not known on this device. */
+  private consentVersion: number | null = null;
+  /** Whether this device knows the player's statistics choice (kept or read); unknown counts nothing. */
+  private consentKnown = false;
   private experiments = new Map<string, unknown>();
   /** Set by `shutdown`: nothing opens again afterwards (a late sign-in answer included). */
   private stopped = false;
@@ -197,6 +214,21 @@ export class Krtuworks {
     this.events = new EventQueue({ opts: this.options, store: this.store, clock: this.clock, api: this.api, subject });
     this.progress = new ProgressQueue({ opts: this.options, store: this.store, api: this.api, subject });
     this.licences = new Entitlements(this.options.clientId, this.store, this.api, subject);
+    this.economy = new Economy(this.options.clientId, this.store, this.api, subject, options.pendingFillMaxAgeMs);
+    this.announcements = new Announcements({
+      opts: this.options,
+      store: this.store,
+      api: this.api,
+      clock: this.clock,
+      subject,
+      session: () => this.sessions.reference(),
+      gateClosed: () => this.gateClosed(),
+      moduleInConfig: () => this.config.moduleOn('announcements'),
+      consent: () => ({ statsAllowed: this.consentKnown && !this.optedOut, consentVersion: this.consentKnown ? this.consentVersion : null }),
+      sendSoon: () => this.scheduleFlush(),
+      sendNow: () => void this.flush().catch(() => undefined),
+      log: (message) => this.log(message),
+    });
     this.sessions = new SessionKeeper(
       this.options,
       this.api,
@@ -324,6 +356,7 @@ export class Krtuworks {
     if (change.type === 'merged' || change.type === 'signed_out' || change.type === 'deletion_pending' || change.type === 'sanctioned') {
       this.sessions.close();
       this.forgetPlayer();
+      this.announcements.playerChanged();
       this.sessionOwner = null;
       return;
     }
@@ -331,6 +364,7 @@ export class Krtuworks {
     if (this.sessionOwner !== change.player.subject) {
       this.sessions.close();
       this.forgetPlayer();
+      this.announcements.playerChanged();
     }
     this.sessionOwner = change.player.subject;
     this.events.resetBackoff();
@@ -348,12 +382,21 @@ export class Krtuworks {
     this.experiments = new Map();
     this.optOutTurn += 1;
     this.optedOut = false;
+    this.consentKnown = false;
+    this.consentVersion = null;
     this.crashes.applySettings();
   }
 
   /** The account of `subject` is gone: everything waiting for it on this device is dropped. */
   private async dropOwner(subject: string): Promise<void> {
-    await Promise.all([this.events.drop(subject), this.progress.drop(subject), this.bugs.drop(subject), this.crashes.drop(subject), this.files.drop(subject)]);
+    await Promise.all([
+      this.events.drop(subject),
+      this.progress.drop(subject),
+      this.bugs.drop(subject),
+      this.crashes.drop(subject),
+      this.files.drop(subject),
+      this.announcements.drop(subject),
+    ]);
   }
 
   /**
@@ -369,6 +412,8 @@ export class Krtuworks {
       if ((await this.identity.meta()).guestRequest) await this.identity.signInAsGuest().catch(() => undefined);
       return;
     }
+    // The launch's announcement read goes beside the rest of the start: nothing waits for it.
+    void this.announcements.arrive(player.subject).catch(() => undefined);
     await this.events.move(ANON, player.subject);
     await this.progress.move(ANON, player.subject);
     await this.bugs.move(ANON, player.subject);
@@ -398,6 +443,7 @@ export class Krtuworks {
       await this.progress.move(previous, subject);
       await this.bugs.move(previous, subject);
       await this.crashes.move(previous, subject);
+      await this.announcements.move(previous, subject);
       await this.identity.forgetWaitingOwner(previous);
       const settled: MergeSettled = { previousSubject: previous, waitingSaves: await this.files.waitingFor(previous) };
       for (const listener of this.mergeListeners) {
@@ -607,13 +653,19 @@ export class Krtuworks {
 
   async setTelemetryOptOut(optedOut: boolean): Promise<void> {
     const key = this.optOutKey();
-    await this.api.player('/v1/me/telemetry-opt-out', { method: 'PUT', json: { optedOut } });
+    const answer = await this.api.player('/v1/me/telemetry-opt-out', { method: 'PUT', json: { optedOut } });
+    const version = typeof answer.json?.consentVersion === 'number' ? answer.json.consentVersion : null;
     this.optOutTurn += 1;
     // The choice is the player's who made it: one who signed in meanwhile keeps their own.
-    if (this.optOutKey() === key) this.optedOut = optedOut;
+    if (this.optOutKey() === key) {
+      this.optedOut = optedOut;
+      this.consentKnown = true;
+      this.consentVersion = version;
+    }
     // A new stamp beside the choice tells every read begun before it (in any tab) that it is stale.
     await withLock(`${key}:lock`, async () => {
       await this.store.set(key, optedOut);
+      await this.store.set(`${key}:version`, version);
       await this.store.set(`${key}:stamp`, uuidV4());
     });
     this.crashes.applySettings();
@@ -639,24 +691,36 @@ export class Krtuworks {
     const current = () => this.optOutKey() === key && this.optOutTurn === turn;
     const stamp = await this.store.get<string>(`${key}:stamp`);
     const kept = await this.store.get<boolean>(key);
+    const keptVersion = await this.store.get<number | null>(`${key}:version`);
     if (!current()) return;
-    // A player with nothing kept on this device is on until the server says otherwise.
+    // A player with nothing kept on this device is on until the server says otherwise (and counts in no announcement statistics).
     this.optedOut = kept ?? false;
+    this.consentKnown = kept !== undefined;
+    this.consentVersion = typeof keptVersion === 'number' ? keptVersion : null;
     if (!this.identity.player) return;
     const answer = await this.api.player('/v1/me/telemetry-opt-out');
     if (!current()) return;
     const optedOut = answer.json?.optedOut === true;
+    const version = typeof answer.json?.consentVersion === 'number' ? answer.json.consentVersion : null;
     // Saves of the choice take turns in one lock across this device's tabs; each comes back to its stamp first.
     await withLock(`${key}:lock`, async () => {
       if (!current()) return;
       if ((await this.store.get<string>(`${key}:stamp`)) !== stamp) {
         // A choice was set (here or in another tab) after this read began: that choice stands.
         const newer = await this.store.get<boolean>(key);
-        if (current()) this.optedOut = newer ?? optedOut;
+        const newerVersion = await this.store.get<number | null>(`${key}:version`);
+        if (current()) {
+          this.optedOut = newer ?? optedOut;
+          this.consentKnown = true;
+          this.consentVersion = typeof newerVersion === 'number' ? newerVersion : version;
+        }
         return;
       }
       this.optedOut = optedOut;
+      this.consentKnown = true;
+      this.consentVersion = version;
       await this.store.set(key, optedOut);
+      await this.store.set(`${key}:version`, version);
     });
   }
 
@@ -819,6 +883,7 @@ export class Krtuworks {
   async refreshConfig(): Promise<void> {
     await this.config.refresh();
     this.setFirstLaunchOffline(false);
+    this.announcements.configRead(this.config.moduleOn('announcements'));
     this.applySessionsSwitch();
     this.crashes.applySettings();
     await this.refreshPresence();
@@ -869,6 +934,12 @@ export class Krtuworks {
   /** The server's clock now in milliseconds (the device clock moved by what the last answers said). */
   serverNow(): number {
     return this.clock.serverNow();
+  }
+
+  /** A gate screen comes before any announcement: an update, maintenance, the build switched off, a first launch offline. */
+  private gateClosed(): boolean {
+    const gate = this.gate();
+    return gate.updateRequired || gate.maintenance?.enabled === true || gate.switchedOff?.mode === 'ALL' || this.firstLaunchOffline;
   }
 
   /** The owner's gates for this build: maintenance, a newer minimum version, a switch. */
@@ -1027,7 +1098,8 @@ export class Krtuworks {
     const crashes = blocked ? { sent: 0, dropped: [], stoppedBy: 'switched_off' } : await this.crashes.flush();
     const bugs = blocked ? { sent: 0, dropped: [], stoppedBy: 'switched_off' } : await this.bugs.flush();
     const events = blocked ? { sent: 0, rejected: [], stoppedBy: 'switched_off' } : await this.events.flush({ errorsOn: this.config.moduleOn('errors') });
-    return { progress, crashes, bugs, events };
+    const announcements = blocked ? { sent: 0, stoppedBy: 'switched_off' } : await this.announcements.flush();
+    return { progress, crashes, bugs, events, announcements };
   }
 
   /** @internal The validator's round: a session opened, kept alive once and ended, every step answered. */
@@ -1036,13 +1108,14 @@ export class Krtuworks {
   }
 
   /** What waits on this device for the signed-in player (or the anonymous queue). */
-  async waiting(): Promise<{ events: number; progress: number; bugReports: number; crashReports: number }> {
+  async waiting(): Promise<{ events: number; progress: number; bugReports: number; crashReports: number; announcementEvents: number }> {
     const owner = this.identity.player?.subject ?? ANON;
     return {
       events: await this.events.size(owner),
       progress: await this.progress.waiting(owner),
       bugReports: await this.bugs.waiting(),
       crashReports: await this.crashes.waiting(),
+      announcementEvents: await this.announcements.waiting(),
     };
   }
 
@@ -1058,6 +1131,8 @@ export class Krtuworks {
       if (!visible) {
         void this.events.persist().catch(() => undefined);
         void this.files.flushWrites().catch(() => undefined);
+      } else {
+        this.announcements.foreground();
       }
     };
     // A page kept in the back-forward cache may come back mid-level: its attempt stays open (one never back is not
@@ -1113,6 +1188,7 @@ export class Krtuworks {
     for (const t of [this.flushTimer, this.configTimer]) if (t) clearInterval(t);
     if (this.flushSoon) clearTimeout(this.flushSoon);
     for (const off of this.detach.splice(0)) off();
+    this.announcements.stop();
     this.levels.finish('quit');
     await this.files.flushWrites().catch(() => undefined);
     await this.events.persist();

@@ -20,6 +20,8 @@ export interface PlayerCall {
    * call starts. The call goes only with that player's token; with any other it is not sent.
    */
   owner?: string;
+  /** How long the request may take, answer included (default: the transport's limit). Past it the call fails as `network_error`. */
+  timeoutMs?: number;
 }
 
 const contextChanged = (): KrtuworksError => new KrtuworksError('context_changed', 'The player changed while the call ran; it was dropped.');
@@ -98,6 +100,6 @@ export class Api {
       headers['content-type'] = 'application/json';
       body = JSON.stringify(call.json);
     }
-    return send(this.fetchFn, this.clock, this.url(path, call.query), { method: call.method ?? 'GET', headers, body, bytes: call.bytes, keepalive: call.keepalive });
+    return send(this.fetchFn, this.clock, this.url(path, call.query), { method: call.method ?? 'GET', headers, body, bytes: call.bytes, keepalive: call.keepalive, timeoutMs: call.timeoutMs });
   }
 }

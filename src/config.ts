@@ -92,6 +92,11 @@ export interface KrtuworksOptions {
    * pictures come out empty).
    */
   crashCanvas?: () => HTMLCanvasElement | OffscreenCanvas | null;
+  /**
+   * How long a slot fill left without a terminal answer (the app was closed before the server answered) may still be sent
+   * again on a later start, in milliseconds. Default 600000 (10 minutes); an older one is dropped and the inventory read again.
+   */
+  pendingFillMaxAgeMs?: number;
   idOrigin?: string;
   devOrigin?: string;
 }
@@ -110,7 +115,7 @@ export const CURRENT_TERMS = 'TERMS:v1 PRIVACY:v2';
 export const MODULES = [
   'sessions', 'progression', 'combat', 'economy', 'items', 'ui', 'performance', 'settings', 'errors',
   'bugReports', 'achievements', 'stats', 'cloudSave', 'remoteConfig', 'abTests', 'customEvents', 'leaderboards', 'presence', 'positions',
-  'crashReports',
+  'crashReports', 'purchases', 'announcements',
 ] as const;
 export type Module = (typeof MODULES)[number];
 

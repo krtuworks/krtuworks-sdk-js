@@ -1,6 +1,6 @@
 {
   "name": "@krtuworks/sdk",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Krtuworks SDK for web games and apps: Krtuworks ID sign-in, guests, sessions, events, progress, cloud files and remote config.",
   "type": "module",
   "main": "dist/index.js",
@@ -13,6 +13,12 @@
     "./ui": {
       "types": "./dist/ui/index.d.ts",
       "import": "./dist/ui/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "browser": null,
+      "node": "./dist/server/index.js",
+      "import": "./dist/server/index.js"
     }
   },
   "files": ["dist", "AGENTS.md", "CHANGELOG.md", "LICENSE", "NOTICE"],

@@ -93,6 +93,7 @@ export async function send(fetchFn: typeof fetch, clock: Clock, url: string, ini
   const timer = setTimeout(() => controller.abort(new Error(`no complete answer within ${Math.round(limit / 1000)} s`)), limit);
   (timer as { unref?: () => void }).unref?.();
   try {
+    const sentAt = clock.monotonicMs();
     let res: Response;
     try {
       res = await bounded(
@@ -102,7 +103,7 @@ export async function send(fetchFn: typeof fetch, clock: Clock, url: string, ini
     } catch (err) {
       throw new KrtuworksError('network_error', `No answer from ${host}: ${(err as Error)?.message ?? String(err)}`);
     }
-    clock.noteServerTime(res.headers.get('date'));
+    clock.noteServerTime(res.headers.get('date'), sentAt);
     let json: Record<string, unknown> | null = null;
     let bytes: Uint8Array | null = null;
     const type = res.headers.get('content-type') ?? '';
@@ -113,7 +114,7 @@ export async function send(fetchFn: typeof fetch, clock: Clock, url: string, ini
     } catch (err) {
       throw new KrtuworksError('network_error', `The answer from ${host} was cut: ${(err as Error)?.message ?? String(err)}`, res.status);
     }
-    if (json && typeof json.serverTime === 'string') clock.noteServerTime(json.serverTime);
+    if (json && typeof json.serverTime === 'string') clock.noteServerTime(json.serverTime, sentAt);
     return { status: res.status, headers: res.headers, json, bytes, retryAfter: retryAfterOf(clock, res.headers, json) };
   } finally {
     clearTimeout(timer);

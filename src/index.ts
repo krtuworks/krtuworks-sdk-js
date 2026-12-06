@@ -26,6 +26,38 @@ export {
   type Module,
   type Platform,
 } from './config.js';
+export type {
+  AnnouncementAction,
+  AnnouncementButton,
+  AnnouncementCheck,
+  AnnouncementImage,
+  AnnouncementInbox,
+  AnnouncementItem,
+  AnnouncementPopup,
+  Announcements,
+  AnnouncementScreen,
+  AnnouncementSettings,
+  AnnouncementState,
+  AnnouncementSurface,
+  AnnouncementsFlushResult,
+  InboxAnnouncement,
+} from './announcements.js';
+export {
+  PURCHASE_STATUSES,
+  type CatalogPrice,
+  type CatalogProduct,
+  type CatalogUnavailable,
+  type Economy,
+  type EconomyCatalog,
+  type EconomyInventory,
+  type EconomySeason,
+  type EconomySlot,
+  type EconomyWallet,
+  type Purchase,
+  type PurchaseStatus,
+  type SlotFillResult,
+  type SlotState,
+} from './economy.js';
 export type { Entitlement } from './entitlements.js';
 export { KrtuworksError, isKrtuworksError } from './errors.js';
 export type { EventPosition, WireEvent } from './events.js';

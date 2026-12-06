@@ -19,13 +19,14 @@ Outside a browser (Node, React Native, Electron's main process) there is no Inde
 
 `signIn()` and `signInUrl()` carry a guest who is playing into the sign-in. If the guest cannot be carried (offline, refused), they throw `guest_carry_failed` and nothing starts: try again, or sign in on purpose with `carryGuest: false` and leave the guest's progress behind.
 
-Ready-made screens for the age question, the sign-in button, the account chip and save conflicts:
+Ready-made screens for the age question, the sign-in button, the account chip, save conflicts and announcements:
 
 ```ts
 import { createUi } from '@krtuworks/sdk/ui';
 
 const ui = createUi(krtu);
 await ui.ensurePlayer();
+const action = await ui.showAnnouncements(); // at the main menu: the launch window, if there is one
 ```
 
 Your app's `krtuworks-config.json` comes from the app's Credentials page in the [partner console](https://partner.krtuworks.com).

@@ -10,6 +10,7 @@ export class Clock {
   readonly launchId = uuidV7();
   private readonly started = performance.now();
   private offset: number | null = null;
+  private offsetSentAt = 0;
 
   /** Milliseconds since this launch began. */
   monotonicMs(): number {
@@ -26,10 +27,19 @@ export class Clock {
     return Date.now() + (this.offset ?? 0);
   }
 
-  /** Learns the offset from a server timestamp (`serverTime` in an answer or the `Date` header). */
-  noteServerTime(value: string | null | undefined): void {
+  /**
+   * Learns the offset from a server timestamp (`serverTime` in an answer or the `Date` header). `sentAt` is
+   * `monotonicMs()` when the request was sent: an answer to a request sent before the one the offset came from is
+   * older news (it was held on the way) and leaves the offset as it is.
+   */
+  noteServerTime(value: string | null | undefined, sentAt?: number): void {
     if (!value) return;
     const ms = Date.parse(value);
-    if (Number.isFinite(ms)) this.offset = ms - Date.now();
+    if (!Number.isFinite(ms)) return;
+    if (sentAt !== undefined) {
+      if (sentAt < this.offsetSentAt) return;
+      this.offsetSentAt = sentAt;
+    }
+    this.offset = ms - Date.now();
   }
 }

@@ -69,6 +69,19 @@ export class SessionKeeper {
     return Math.floor(Math.max(0, this.launchActiveMs() - this.sessionBaseMs) / 1000);
   }
 
+  /**
+   * This launch's session id as the server will know it, made now when no session has opened yet (the open
+   * then sends the same id), so a read can name the session before it exists. Null while no session is wanted.
+   */
+  reference(): string | null {
+    if (!this.allowed() || !this.subject()) return null;
+    if (!this.clientSessionId) {
+      this.clientSessionId = uuidV4();
+      this.sessionBaseMs = this.launchActiveMs();
+    }
+    return this.clientSessionId;
+  }
+
   setForeground(foreground: boolean): void {
     if (foreground && this.activeSince === null) this.activeSince = performance.now();
     if (!foreground && this.activeSince !== null) {

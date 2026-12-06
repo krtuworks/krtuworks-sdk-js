@@ -1,3 +1,4 @@
+import type { AnnouncementAction, AnnouncementScreen } from '../announcements.js';
 import type { Krtuworks } from '../client.js';
 import { CURRENT_TERMS, ID_ORIGIN } from '../config.js';
 import { isKrtuworksError, KrtuworksError } from '../errors.js';
@@ -60,6 +61,10 @@ export interface UiHost {
   askCrash?(): { readonly answer: Promise<'tell' | 'later'>; close(): void };
   /** A short line that goes by itself ("Sent. Thanks."). */
   notice?(text: string): void;
+  /** The launch window on an open screen: the action of the pressed button, or null when it closed. */
+  announcements?(screen: AnnouncementScreen): Promise<AnnouncementAction | null>;
+  /** The "Announcements" section on an open screen: the action of a pressed button, or null when it closed. */
+  announcementInbox?(screen: AnnouncementScreen, options: { stale: boolean }): Promise<AnnouncementAction | null>;
 }
 
 /** Small values the components keep between launches (the day a child turns 13). */
@@ -85,6 +90,13 @@ export interface UiOptions {
   askAfterCrash?: boolean;
   /** Reads a save's bytes into what its card shows (chapter, play time, a picture). */
   describeSave?: (slot: string, bytes: Uint8Array) => SaveSummary | null | Promise<SaveSummary | null>;
+  /**
+   * The screens' size: 1 = the size made for a 1280x800 screen, 2 = twice that. A game maps its own interface
+   * scale here. Default: follows the screen. Never smaller than the Steam Deck reading minimum.
+   */
+  scale?: number;
+  /** The screens' default colours: dark (the default), light, or the device's (`auto`). */
+  theme?: 'dark' | 'light' | 'auto';
   memory?: UiMemory;
   now?: () => Date;
 }
@@ -345,6 +357,26 @@ export class KrtuworksUi {
     } finally {
       this.askingCrash = false;
     }
+  }
+
+  /**
+   * The launch window, at the main menu of a cold launch or at a natural pause: nothing when there is no page
+   * (gate screens, offline, the module off, a launch read slower than 3 seconds, every page already offered in
+   * this launch). Resolves with the action of the button the player pressed (an https address is already open
+   * in the browser; a deep link is the game's to follow), or null.
+   */
+  async showAnnouncements(): Promise<AnnouncementAction | null> {
+    if (!this.host.announcements) return null;
+    const popup = await this.client.announcements.popup().catch(() => null);
+    if (!popup || !popup.pages.length || !this.client.player) return null;
+    return this.host.announcements(this.client.announcements.openWindow(popup.pages, { markFirstSeen: false }));
+  }
+
+  /** The "Announcements" section from the game's menu (offline: the kept copy, marked as possibly out of date). */
+  async showAnnouncementInbox(): Promise<AnnouncementAction | null> {
+    if (!this.host.announcementInbox || !this.client.player) return null;
+    const inbox = await this.client.announcements.inbox();
+    return this.host.announcementInbox(this.client.announcements.openInbox(inbox.items, { stale: inbox.stale }), { stale: inbox.stale });
   }
 
   platformName(platform: string): string {

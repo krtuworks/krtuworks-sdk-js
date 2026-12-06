@@ -88,6 +88,16 @@ export const UI_TEXTS = {
   'platform.XBOX': 'Xbox',
   'platform.PLAYSTATION': 'PlayStation',
   'platform.NINTENDO': 'Nintendo Switch',
+  'ann.title': 'Announcements',
+  'ann.close': 'Close',
+  'ann.previous': 'Previous',
+  'ann.next': 'Next',
+  'ann.back': 'Back',
+  'ann.page': '{n} of {total}',
+  'ann.stale': 'May be out of date',
+  'ann.gone': 'This announcement is no longer available',
+  'ann.empty': 'No announcements',
+  'ann.unread': 'Unread',
 } as const;
 
 export type UiTextKey = keyof typeof UI_TEXTS;

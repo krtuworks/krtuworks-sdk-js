@@ -20,7 +20,8 @@ export {
   type UiOptions,
   type UiScreen,
 } from './core.js';
-export { UI_CSS, defineElements, domHost, pageMemory } from './dom.js';
+export { DECK_MIN_TEXT_PX, UI_CSS, UI_MIN_UNIT_PX, UI_UNIT_PX, defineElements, domHost, pageMemory, scaleUnit, type UiTheme } from './dom.js';
+export { FIRST_PICTURE_WAIT_MS, INPUT_GUARD_MS } from './announcementsDom.js';
 export { MIN_AGE, ageOn, checkBirth, dateOrder, type DateOrder } from './format.js';
 export { UI_TEXTS, textFor, type UiTextKey, type UiTexts } from './texts.js';
 
@@ -29,7 +30,7 @@ export { UI_TEXTS, textFor, type UiTextKey, type UiTexts } from './texts.js';
  * `<krtuworks-sign-in>` and `<krtuworks-account>` wherever the page wants them.
  */
 export function createUi(client: Krtuworks, options: UiOptions = {}): KrtuworksUi {
-  const ui = new KrtuworksUi(client, domHost({ texts: options.texts }), { memory: pageMemory(), ...options });
-  defineElements(ui);
+  const ui = new KrtuworksUi(client, domHost({ texts: options.texts, scale: options.scale, theme: options.theme, locale: options.locale }), { memory: pageMemory(), ...options });
+  defineElements(ui, { scale: options.scale, theme: options.theme });
   return ui;
 }

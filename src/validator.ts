@@ -131,6 +131,7 @@ async function sendAll(krtu: Krtuworks): Promise<SendResult & { left: { events: 
     crashes: { sent: 0, dropped: [] },
     bugs: { sent: 0, dropped: [] },
     events: { sent: 0, rejected: [], stoppedBy: null },
+    announcements: { sent: 0, stoppedBy: null },
   };
   let left = { events: 0, progress: 0, bugReports: 0, crashReports: 0 };
   for (let round = 0; round < SENDS; round += 1) {
