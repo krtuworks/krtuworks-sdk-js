@@ -2,6 +2,7 @@ import type { AnnouncementAction, AnnouncementScreen } from '../announcements.js
 import type { Krtuworks } from '../client.js';
 import { CURRENT_TERMS, ID_ORIGIN } from '../config.js';
 import { isKrtuworksError, KrtuworksError } from '../errors.js';
+import { clipText } from '../text.js';
 import type { FileVersion } from '../files.js';
 import type { Player } from '../identity.js';
 import { birthYears, checkBirth, dateOrder, fileSize, isoDate, savedWhen, turnsThirteen, type DateOrder } from './format.js';
@@ -33,7 +34,7 @@ export type UiScreen =
   | { kind: 'terms'; termsUrl: string; privacyUrl: string }
   | { kind: 'underage' }
   | { kind: 'conflict'; slot: string; cards: [SaveCard, SaveCard] }
-  | { kind: 'error'; message: string; retry: boolean }
+  | { kind: 'error'; message: string; retry: boolean; signIn?: boolean; startOver?: boolean }
   /** "What happened?" after the game closed unexpectedly; `problem` is why the last answer did not go, `text` what the player had written. */
   | { kind: 'crash'; problem: string | null; text: string };
 
@@ -41,6 +42,7 @@ export type UiAnswer =
   | { kind: 'birth'; year: number; month: number; day: number; accepted: boolean }
   | { kind: 'accept' }
   | { kind: 'signIn' }
+  | { kind: 'startOver' }
   | { kind: 'offline' }
   | { kind: 'keep'; card: 0 | 1 }
   | { kind: 'retry' }
@@ -136,6 +138,8 @@ export function errorScreen(err: unknown, texts: UiTexts, locale: string): { mes
       return { message: t('error.deletionPending'), retry: false };
     case 'account_deleted':
       return { message: t('error.deleted'), retry: false };
+    case 'device_key_refused':
+      return { message: t('error.keyRefused'), retry: true };
     case 'app_suspended':
     case 'maintenance':
       return { message: t('error.maintenance'), retry: true };
@@ -188,6 +192,12 @@ export class KrtuworksUi {
     const returned = await this.finishReturn();
     if (returned) return returned;
     if (this.client.player) return { status: 'signedIn', player: this.client.player };
+    // An app that needs the server on the very first launch: the player connects first, or the game stays out.
+    while (this.client.startup === 'first_launch_offline') {
+      const answer = await this.once({ kind: 'error', message: this.t('error.firstLaunch'), retry: true });
+      if (answer.kind !== 'retry') return { status: 'offline', reason: 'unavailable' };
+      await this.client.refreshConfig().catch(() => undefined);
+    }
     const blocked = this.gateProblem();
     if (blocked) return this.failOffline(blocked);
     const until = this.memory.get(UNDERAGE_KEY);
@@ -213,12 +223,28 @@ export class KrtuworksUi {
         }
         const asked = isKrtuworksError(err) && typeof err.details.terms === 'string' ? err.details.terms : null;
         if (code === 'terms_required' && asked && asked !== input.acceptedTerms) {
-          await this.once({ kind: 'terms', termsUrl: TERMS_URL, privacyUrl: PRIVACY_URL });
+          // Only an explicit accept sends the new terms; any other answer leaves the game offline with nothing granted.
+          if ((await this.once({ kind: 'terms', termsUrl: TERMS_URL, privacyUrl: PRIVACY_URL })).kind !== 'accept') return { status: 'offline', reason: 'unavailable' };
           input = { ...input, acceptedTerms: asked };
           continue;
         }
         const screen = errorScreen(err, this.texts, this.locale);
-        const answer = await this.once({ kind: 'error', ...screen });
+        // A guest key the server would not open: besides trying again, the player can sign in with a Krtuworks ID or start over as a new guest.
+        const refused = code === 'device_key_refused';
+        const answer = await this.once({ kind: 'error', ...screen, ...(refused ? { signIn: true, startOver: true } : {}) });
+        if (answer.kind === 'signIn' && refused) return this.signIn();
+        if (answer.kind === 'startOver' && refused) {
+          // The key the screen was shown for: a screen that stood open while another client moved on changes nothing.
+          try {
+            const shown = isKrtuworksError(err) ? err.details : {};
+            await this.client.startNewGuest(typeof shown.keyThumbprint === 'string' ? shown.keyThumbprint : undefined, typeof shown.keyAttempt === 'number' ? shown.keyAttempt : undefined);
+          } catch (startErr) {
+            // A store that refuses to drop the key ends in a screen, never in a throw.
+            return this.failOffline(errorScreen(startErr, this.texts, this.locale));
+          }
+          input = {};
+          continue;
+        }
         if (answer.kind !== 'retry') return { status: 'offline', reason: 'unavailable' };
       }
     }
@@ -325,7 +351,7 @@ export class KrtuworksUi {
   async askAfterCrash(): Promise<'sent' | 'skipped' | 'cancelled'> {
     const last = this.client.crashedLastTime;
     const player = this.client.player;
-    if (this.options.askAfterCrash === false || !this.host.askCrash || !last || last.crashLoop || !player) return 'skipped';
+    if (this.options.askAfterCrash === false || !this.host.askCrash || !last || last.late || last.crashLoop || !player) return 'skipped';
     if (last.subject !== null && last.subject !== player.subject) return 'skipped';
     if (!this.client.modules().bugReports || this.askingCrash || this.memory.get(CRASH_ASKED_KEY) === last.at) return 'skipped';
     this.askingCrash = true;
@@ -341,7 +367,7 @@ export class KrtuworksUi {
         if (this.playerSubject() !== owner) return 'cancelled';
         const answer = await this.once({ kind: 'crash', problem, text: written });
         if (answer.kind !== 'send' || this.playerSubject() !== owner) return 'cancelled';
-        const text = answer.text.trim().slice(0, CRASH_TEXT);
+        const text = clipText(answer.text.trim(), CRASH_TEXT);
         if (!text) continue;
         written = answer.text;
         try {

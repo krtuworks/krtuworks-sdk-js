@@ -72,7 +72,7 @@ async function rig(server: FakeServer, store: KrtuStore = memoryStore(), fetchFn
     store,
     progress: new ProgressQueue({ opts, store, api, subject }),
     events: new EventQueue({ opts, store, clock, api, subject }),
-    files: new Files(opts, api, store, subject, () => identity.generation, () => undefined, 0),
+    files: new Files(opts, api, store, subject, () => identity.generation, () => false, () => undefined, 0),
   };
 }
 

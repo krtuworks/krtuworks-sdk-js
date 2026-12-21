@@ -41,6 +41,22 @@ function setup(fake: Fake, type?: 'GAME' | 'WEB_APP') {
 
 const LICENCES: Item[] = [item('base', 'ACTIVE', false, '480'), item('season-pass', 'REVOKED', false, '482'), item('soundtrack', 'ACTIVE', false, '481')];
 
+/** A sync point a handler stops at: `reached` resolves when the first caller arrives, every caller goes on once the test calls `release`. */
+function hold() {
+  let reach = () => undefined as void;
+  let release = () => undefined as void;
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  return {
+    reached,
+    release: () => release(),
+    stop: async () => {
+      reach();
+      await released;
+    },
+  };
+}
+
 test('a Steam launch fetches the stored licences: ownsDlc is true for an ACTIVE DLC, false for a REVOKED, an unlisted or an unknown one', async () => {
   const { open, server } = setup({ stored: LICENCES, session: null });
   const krtu = await open();
@@ -182,4 +198,40 @@ test("a refresh answered after the player changed is dropped, and its call was m
   assert.equal(licences.ownsDlc('expansion'), false);
   assert.equal(kept.get('krtu:c:entitlements:pw_b'), undefined, "nothing of A's answer is written as B's");
   assert.deepEqual(owners, ['pw_a']);
+});
+
+test("one ready() waits for the arrival of the guest the launch's own settle makes while it already waits (control: it returns with the licences heard)", async () => {
+  // A guest the server could not make on an earlier launch is made by the launch's settle: the sign-in's listener chains the arrival after that settle.
+  const fake: Fake = { stored: LICENCES, session: null };
+  const { server, store } = setup(fake);
+  await store.set('krtu:buried.test.web:meta', { epoch: 0, waitingOwners: [], guestRequest: { birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' } });
+  const guestAnswer = hold();
+  server.on('POST', '/oidc/device-key/challenge', async () => {
+    await guestAnswer.stop();
+    return { json: { nonce: 'n1'.padEnd(43, 'x'), expires_in: 60 } };
+  });
+  const licenceAnswer = hold();
+  let answered = false;
+  server.on('GET', '/v1/me/entitlements', async () => {
+    await licenceAnswer.stop();
+    answered = true;
+    return { json: { entitlements: fake.stored, serverTime: new Date().toISOString() } };
+  });
+  const krtu = await Krtuworks.initialize(options(server, { store, platform: 'STEAM' }));
+  await guestAnswer.reached;
+  let returned = false;
+  const readying = krtu.ready().then(() => {
+    returned = true;
+    return answered;
+  });
+  guestAnswer.release();
+  await licenceAnswer.reached;
+  const returnedBeforeTheLicences = returned;
+  licenceAnswer.release();
+  const heardAtReturn = await readying;
+  assert.equal(returnedBeforeTheLicences, false);
+  assert.equal(heardAtReturn, true);
+  assert.equal(krtu.player?.subject, 'pw_guest_aaaaaaaaaaaa');
+  assert.equal(krtu.ownsDlc('soundtrack'), true);
+  await krtu.shutdown();
 });

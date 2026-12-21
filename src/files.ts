@@ -4,95 +4,15 @@ import { KrtuworksError, isKrtuworksError } from './errors.js';
 import { sha256Hex, uuidV4 } from './ids.js';
 import { withLock } from './locks.js';
 import type { KrtuStore } from './store.js';
+import { UPLOAD_ORDER_FAMILY, clientPrefix, ownerOfKey } from './ownerKeys.js';
+import { ARRIVAL_WINDOW_MS, POLL_LIMIT_MS, SETTINGS_WRITE_MS, replaced, type FileRead, type FileVersion, type PendingUpload, type ResumeOutcome, type SaveOptions, type SlotView } from './files/model.js';
+import { WritePacing } from './files/pacing.js';
+import { allOf, eachOf } from './playerData.js';
 
-export interface FileVersion {
-  id: string;
-  slot: string;
-  device: string | null;
-  generation: number;
-  sizeBytes: number;
-  sha256: string;
-  platform: string | null;
-  build: string | null;
-  savedAt: string;
-  fromMerge: boolean;
-}
+export type { FileRead, FileVersion, ResumeOutcome, SaveOptions, SlotView } from './files/model.js';
 
-export interface SlotView {
-  key: string;
-  kind: 'SAVE' | 'PROFILE' | 'SETTINGS' | 'DEVICE_SETTINGS';
-  name: string;
-  retired: boolean;
-  file: FileVersion | null;
-  /** After a merge: the other account's version, waiting for the player's choice. */
-  conflict: FileVersion | null;
-  devices: FileVersion[];
-}
-
-export interface FileRead {
-  bytes: Uint8Array;
-  /** A save of this slot started on this device while the read ran: the read is older than what the player has here. */
-  newerLocalSave: boolean;
-  /** The version read (null when it is a similar device's file: a starting point, not this device's). */
-  version: { id: string; generation: number; sha256: string; savedAt: string } | null;
-  similarDevice: boolean;
-}
-
-/** An upload written to the store before it is sent, so a relaunch finishes it with the same id. */
-interface PendingUpload {
-  uploadId: string;
-  owner: string;
-  slot: string;
-  device: string | null;
-  base: string | null;
-  /** Whether the save named a base (If-Match / If-None-Match: *); a resend sends exactly the same. */
-  conditional: boolean;
-  sha256: string;
-  bytes: Uint8Array;
-  deviceInfo: Record<string, string | number> | null;
-  savedAt: number;
-  /** Order of saves made in the same millisecond on this device. */
-  seq?: number;
-  /** 2: when it was last sent is in its own key (none = never sent). An older record was sent when it was made. */
-  v?: 2;
-}
-
-export type ResumeOutcome = 'saved' | 'refused' | 'waiting' | 'replaced';
-
-/**
- * How long after its last send an upload the server does not know can still arrive (an edge holds a
- * whole request before it reaches the server). Past it, a save no one heard of is gone.
- */
-const ARRIVAL_WINDOW_MS = 15 * 60_000;
-
-export interface SaveOptions {
-  /** The version this one replaces (its id, the ETag of a read), or null for an empty slot. SETTINGS-like slots need neither. */
-  base?: string | null;
-  /** DEVICE_SETTINGS: this device's id and description (`os`, `gpu`, `ramMb`, `screenWidth`, `screenHeight`). */
-  device?: string;
-  deviceInfo?: Record<string, string | number>;
-}
-
-const POLL_LIMIT_MS = 60_000;
-/** A settings slot takes one write this often; newer content replaces the one waiting for its turn. */
-const SETTINGS_WRITE_MS = 30_000;
-/** The wait before another try when the server answered `too_many_writes` without a Retry-After (its limit is 10 s per slot). */
-const WRITE_RETRY_MS = 10_000;
-
-/** A settings-like save held for its turn: only the newest of a lane waits, the older ones end with `save_replaced`. */
-interface HeldWrite {
-  upload: PendingUpload;
-  resolve: (version: FileVersion) => void;
-  reject: (err: unknown) => void;
-}
-
-interface LaneWrites {
-  timer: ReturnType<typeof setTimeout> | null;
-  held: HeldWrite | null;
-  lastAt: number;
-}
-
-const replaced = (): KrtuworksError => new KrtuworksError('save_replaced', 'A newer save of this slot took the place of this one before it was sent.', 409);
+/** One lane per player, slot and device. */
+const laneId = (upload: Pick<PendingUpload, 'owner' | 'slot' | 'device'>): string => JSON.stringify([upload.owner, upload.slot, upload.device ?? null]);
 
 /**
  * The player's files in the app's slots: a save is
@@ -102,12 +22,11 @@ const replaced = (): KrtuworksError => new KrtuworksError('save_replaced', 'A ne
 export class Files {
   /** Per slot (and device), bumped by every save started here: a read compares it before and after. */
   private readonly revisions = new Map<string, number>();
-  /** Orders the saves started in one millisecond. */
-  private seq = 0;
-  /** Per lane: when a settings write last went out and the one waiting for its turn. */
-  private readonly writes = new Map<string, LaneWrites>();
+  /** Per lane: the highest order number this instance gave, so the order holds also while the store cannot be read. */
+  private readonly given = new Map<string, number>();
   /** Per lane: the saves still being hashed and stored, so they join the lane in the order they were made. */
   private readonly entering = new Map<string, Promise<void>>();
+  private readonly pacing: WritePacing;
 
   constructor(
     private readonly opts: ResolvedOptions,
@@ -115,11 +34,20 @@ export class Files {
     private readonly store: KrtuStore,
     private readonly subject: () => string | null,
     private readonly generation: () => number,
+    /** Whether the owner's account is erased on this device: a save of such an owner is not kept. */
+    private readonly erased: (owner: string) => boolean,
     /** Told after every save the server activated (the client's link reminder counts the first one). */
     private readonly onSaved: () => void = () => undefined,
     /** How often a settings slot takes a write (a test sets it shorter). */
-    private readonly settingsWriteMs: number = SETTINGS_WRITE_MS,
-  ) {}
+    settingsWriteMs: number = SETTINGS_WRITE_MS,
+  ) {
+    this.pacing = new WritePacing({
+      settingsWriteMs,
+      laneLock: (upload) => this.laneLock(upload),
+      pump: (upload) => this.pump(upload, () => undefined),
+      forget: (uploadId) => this.forget(uploadId),
+    });
+  }
 
   private revisionKey(slot: string, device?: string | null): string {
     return `${slot}\u0000${device ?? ''}`;
@@ -140,7 +68,7 @@ export class Files {
 
   /** One lane per player, slot and device: its saves go one at a time, oldest first. */
   private laneLock(upload: Pick<PendingUpload, 'owner' | 'slot' | 'device'>): string {
-    return `krtu:${this.opts.clientId}:uploadLane:${JSON.stringify([upload.owner, upload.slot, upload.device ?? null])}`;
+    return `krtu:${this.opts.clientId}:uploadLane:${laneId(upload)}`;
   }
 
   private async forget(uploadId: string): Promise<void> {
@@ -155,10 +83,41 @@ export class Files {
     return upload.v === 2 ? null : upload.savedAt;
   }
 
+  /**
+   * Whether `a` was saved before `b` on this device. Saves count in the order of their persistent number, never
+   * by the device clock (a clock set wrong, or corrected when the network returns, must not let an older save
+   * replace a newer one). A save made before saves were numbered (no number) is older than every numbered one
+   * and is ordered among its kind by its clock time.
+   */
   private static before(a: PendingUpload, b: PendingUpload): boolean {
+    if (a.order !== undefined && b.order !== undefined) return a.order !== b.order ? a.order < b.order : a.uploadId < b.uploadId;
+    if (a.order !== undefined || b.order !== undefined) return a.order === undefined;
     if (a.savedAt !== b.savedAt) return a.savedAt < b.savedAt;
     if ((a.seq ?? 0) !== (b.seq ?? 0)) return (a.seq ?? 0) < (b.seq ?? 0);
     return a.uploadId < b.uploadId;
+  }
+
+  private get orderPrefix(): string {
+    return `${clientPrefix(this.opts.clientId)}${UPLOAD_ORDER_FAMILY}`;
+  }
+
+  private orderKey(upload: Pick<PendingUpload, 'owner' | 'slot' | 'device'>): string {
+    return `${this.orderPrefix}${laneId(upload)}`;
+  }
+
+  /**
+   * The next number of a lane's saves: above the last one given on this device, which is kept in the store apart from the
+   * saves themselves (they leave it when sent, the number does not), under a lock shared by the origin's tabs.
+   */
+  private async nextOrder(upload: Pick<PendingUpload, 'owner' | 'slot' | 'device'>): Promise<number> {
+    return withLock(`krtu:${this.opts.clientId}:uploadOrdering`, async () => {
+      const key = this.orderKey(upload);
+      const stored = await this.store.get<number>(key);
+      const next = Math.max(typeof stored === 'number' ? stored : 0, this.given.get(key) ?? 0) + 1;
+      this.given.set(key, next);
+      await this.store.set(key, next);
+      return next;
+    });
   }
 
   /** The store's uploads of `upload`'s lane, oldest first. */
@@ -216,15 +175,16 @@ export class Files {
   async save(slot: string, data: Uint8Array, options: SaveOptions = {}): Promise<FileVersion> {
     const owner = this.subject();
     if (!owner) throw new KrtuworksError('signed_out', 'No player is signed in.');
+    if (this.erased(owner)) throw new KrtuworksError('account_deleted', 'The account was deleted; the save was dropped.', 401);
     const revisionKey = this.revisionKey(slot, options.device);
     this.revisions.set(revisionKey, (this.revisions.get(revisionKey) ?? 0) + 1);
     // The order is taken when the game saves, not when hashing ends: a large save hashed after a smaller,
-    // newer one must still count as the older.
+    // newer one must still count as the older (the steps of a lane run in the order they were made).
     const savedAt = Date.now();
-    const seq = (this.seq += 1);
     const device = options.device ?? null;
     const lane = this.laneLock({ owner, slot, device });
     const step = (this.entering.get(lane) ?? Promise.resolve()).then(async () => {
+      const order = await this.nextOrder({ owner, slot, device });
       const upload: PendingUpload = {
         uploadId: uuidV4(),
         owner,
@@ -236,12 +196,13 @@ export class Files {
         bytes: data,
         deviceInfo: options.deviceInfo ?? null,
         savedAt,
-        seq,
+        order,
         v: 2,
       };
       await this.store.set(this.uploadKey(upload.uploadId), upload);
+      if (this.erased(owner)) throw new KrtuworksError('account_deleted', 'The account was deleted; the save was dropped.', 401);
       // Joining the lane happens inside the step, so the saves of a lane join it in the order they were made.
-      return { sent: upload.conditional ? this.writeNow(upload) : this.paced(upload) };
+      return { sent: upload.conditional ? this.pacing.writeNow(upload) : this.pacing.paced(upload) };
     });
     const tail = step.then(
       () => undefined,
@@ -254,77 +215,10 @@ export class Files {
     return (await step).sent;
   }
 
-  /** Sends a save at once; a `too_many_writes` answer is tried again after its Retry-After. */
-  private async writeNow(upload: PendingUpload): Promise<FileVersion> {
-    try {
-      return await this.pump(upload, () => undefined);
-    } catch (err) {
-      if (isKrtuworksError(err, 'too_many_writes')) this.retryLater(upload, err.retryAfter, null);
-      throw err;
-    }
-  }
-
-  /**
-   * Tries `upload` again after a `too_many_writes` answer (the save stays on the device meanwhile). `held`
-   * is the caller still waiting for it, who hears how it ended.
-   */
-  private retryLater(upload: PendingUpload, retryAfter: number | null, held: HeldWrite | null): void {
-    const timer = setTimeout(
-      () => {
-        this.pump(upload, () => undefined).then(
-          (version) => held?.resolve(version),
-          (err: unknown) => {
-            if (isKrtuworksError(err, 'too_many_writes')) this.retryLater(upload, err.retryAfter, held);
-            else held?.reject(err);
-          },
-        );
-      },
-      Math.max(1000, (retryAfter ?? WRITE_RETRY_MS / 1000) * 1000),
-    );
-    // A caller awaiting the save keeps the process up until it lands; a background retry does not.
-    if (!held) (timer as { unref?: () => void }).unref?.();
-  }
-
-  /**
-   * A settings-like save (no base: SETTINGS, DEVICE_SETTINGS) goes out at most once every
-   * `SETTINGS_WRITE_MS` per lane, the newest content winning; it is on the device from the moment it is made.
-   * `flushWrites` sends what waits at once.
-   */
-  private paced(upload: PendingUpload): Promise<FileVersion> {
-    const lane = this.laneLock(upload);
-    const writes = this.writes.get(lane) ?? { timer: null, held: null, lastAt: 0 };
-    this.writes.set(lane, writes);
-    return new Promise<FileVersion>((resolve, reject) => {
-      const older = writes.held;
-      writes.held = { upload, resolve, reject };
-      if (older) void this.forget(older.upload.uploadId).then(() => older.reject(replaced()));
-      const wait = writes.lastAt + this.settingsWriteMs - Date.now();
-      if (wait <= 0) void this.release(lane);
-      // Not unref'd: the caller awaits this save, so the process stays up until it goes (at most settingsWriteMs).
-      else if (!writes.timer) writes.timer = setTimeout(() => void this.release(lane), wait);
-    });
-  }
-
-  private async release(lane: string): Promise<void> {
-    const writes = this.writes.get(lane);
-    const held = writes?.held;
-    if (!writes || !held) return;
-    if (writes.timer) clearTimeout(writes.timer);
-    writes.timer = null;
-    writes.held = null;
-    writes.lastAt = Date.now();
-    try {
-      held.resolve(await this.pump(held.upload, () => undefined));
-    } catch (err) {
-      if (isKrtuworksError(err, 'too_many_writes')) this.retryLater(held.upload, err.retryAfter, held);
-      else held.reject(err);
-    }
-  }
-
   /** Sends the settings saves waiting for their turn now (the app pauses or ends). */
   async flushWrites(): Promise<void> {
     await Promise.all([...this.entering.values()]);
-    await Promise.all([...this.writes.keys()].map((lane) => this.release(lane)));
+    await this.pacing.releaseAll();
   }
 
   /**
@@ -416,6 +310,11 @@ export class Files {
       else headers['if-none-match'] = '*';
     }
     await this.store.set(this.sentKey(upload.uploadId), Date.now());
+    // The mark carries no owner, so the fence of an erasure does not hold it back: an erased owner's mark is taken away again here.
+    if (this.erased(upload.owner)) {
+      await this.forget(upload.uploadId);
+      throw new KrtuworksError('account_deleted', 'The account was deleted; the save was dropped.', 401);
+    }
     let answer;
     try {
       answer = await this.api.player(this.path(upload.slot), {
@@ -545,16 +444,19 @@ export class Files {
 
   /** The account of `owner` is gone: the saves waiting for it are dropped. */
   async drop(owner: string): Promise<void> {
-    for (const key of await this.store.keys(`krtu:${this.opts.clientId}:upload:`)) {
-      const upload = await this.store.get<PendingUpload>(key);
-      if (upload?.owner !== owner) continue;
-      await this.forget(upload.uploadId);
-      const writes = this.writes.get(this.laneLock(upload));
-      if (writes?.held?.upload.uploadId === upload.uploadId) {
-        writes.held.reject(new KrtuworksError('account_deleted', 'The account was deleted; the save was dropped.', 401));
-        writes.held = null;
-      }
-    }
+    await allOf([
+      () =>
+        eachOf(this.store.keys(`krtu:${this.opts.clientId}:upload:`), async (key) => {
+          const upload = await this.store.get<PendingUpload>(key);
+          if (upload?.owner !== owner) return;
+          await this.forget(upload.uploadId);
+          this.pacing.rejectHeld(upload, new KrtuworksError('account_deleted', 'The account was deleted; the save was dropped.', 401));
+        }),
+      () =>
+        eachOf(this.store.keys(this.orderPrefix), async (key) => {
+          if (ownerOfKey(this.opts.clientId, key) === owner) await this.store.delete(key);
+        }),
+    ]);
   }
 
   /** A waiting save the player chose not to keep. */

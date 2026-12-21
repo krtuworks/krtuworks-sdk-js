@@ -61,7 +61,7 @@ test('a page opened in a hidden tab counts no time until it is shown; time in th
   const page = fakePage('hidden');
   try {
     const krtu = await Krtuworks.initialize(options(new FakeServer()));
-    const keeper = (krtu as unknown as { sessions: SessionKeeper }).sessions;
+    const keeper = (krtu as unknown as { p: { sessions: SessionKeeper } }).p.sessions;
     now += 60_000;
     assert.equal(keeper.activeSeconds(), 0, 'hidden from the start');
     page.doc.visibilityState = 'visible';

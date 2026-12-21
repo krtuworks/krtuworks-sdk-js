@@ -196,7 +196,7 @@ test('a crash waits on the device and goes; a lost answer sends the same report 
     const lost = await krtu.flush();
     assert.equal(lost.crashes.stoppedBy, 'network_error');
     server.offline.delete('/v1/me/crashes');
-    krtu['crashes'].resetBackoff();
+    (krtu as unknown as { p: { crashes: { resetBackoff(): void } } }).p.crashes.resetBackoff();
     const sent = await krtu.flush();
     assert.equal(sent.crashes.sent, 2);
     const posted = server.calls.filter((c) => c.path === '/v1/me/crashes' && c.method === 'POST').map((c) => c.json);
@@ -274,7 +274,7 @@ test('the crashReports module off: nothing is made (control: on, it is); a repor
     assert.equal(waits.crashes.stoppedBy, 'unavailable');
     assert.equal((await krtu.waiting()).crashReports, 1);
     refuse = { status: 400, json: { error: { code: 'invalid_request', message: 'never' } } };
-    krtu['crashes'].resetBackoff();
+    (krtu as unknown as { p: { crashes: { resetBackoff(): void } } }).p.crashes.resetBackoff();
     const dropped = await krtu.flush();
     assert.deepEqual(dropped.crashes.dropped.map((d) => [d.code, d.part]), [['invalid_request', 'report']]);
     assert.equal((await krtu.waiting()).crashReports, 0);
@@ -352,8 +352,8 @@ test("a report carries only its own player's frames: frames taken for A are neve
   const state = { owner: 'pw_aaaaaaaaaaaa', statsOn: true, session: 'ses_aaaaaaaaaaaaaaaaaaaa', level: 'a' };
   const store = memoryStore();
   const reports = bareReports(state, store);
-  (reports as any).replayEvery = 1000;
-  await (reports as any).takeReplayFrame();
+  (reports as any).capturer.replayEvery = 1000;
+  await (reports as any).capturer.takeReplayFrame();
   const a = await reports.capture(new Error('of A'), { handled: true });
   state.owner = 'pw_bbbbbbbbbbbb';
   const b = await reports.capture(new Error('of B'), { handled: true });
@@ -375,9 +375,9 @@ test("the moment is read before any wait: a player who signs in while the report
   assert.ok(!('level' in body) && !('log' in body), "A's statistics are off: no level or log, B's choice does not open them");
   // Control: with A's statistics on, A's own level and log go.
   const state2 = { owner: 'pw_aaaaaaaaaaaa', statsOn: true, session: 'ses_aaaaaaaaaaaaaaaaaaaa', level: 'level-A' };
-  const reports2 = bareReports(state2, memoryStore());
+  const store2 = memoryStore();
+  const reports2 = bareReports(state2, store2);
   reports2.log('a line of A');
-  const store2 = (reports2 as any).store as KrtuStore;
   const made2 = await reports2.capture(new Error('of A again'), { handled: true });
   const body2 = (await store2.get<any>(`krtu:buried.test.web:crashes:pw_aaaaaaaaaaaa:${made2!.reportId}`)).body;
   assert.equal(body2.level, 'level-A');
@@ -417,13 +417,13 @@ test("a frame being made when another player signs in is nobody's: it never reac
   const state = { owner: 'pw_aaaaaaaaaaaa', statsOn: true, session: 'ses_aaaaaaaaaaaaaaaaaaaa', level: 'a' };
   const store = memoryStore();
   const reports = bareReports(state, store);
-  (reports as any).replayEvery = 1000;
-  const making = (reports as any).takeReplayFrame();
+  (reports as any).capturer.replayEvery = 1000;
+  const making = (reports as any).capturer.takeReplayFrame();
   state.owner = 'pw_bbbbbbbbbbbb';
   await making;
   const b = await reports.capture(new Error('of B'), { handled: true });
   assert.equal((await store.get<any>(`krtu:buried.test.web:crashes:pw_bbbbbbbbbbbb:${b!.reportId}`)).replay, null, "A's frame is not in B's report");
-  await (reports as any).takeReplayFrame();
+  await (reports as any).capturer.takeReplayFrame();
   const b2 = await reports.capture(new Error('of B again'), { handled: true });
   assert.equal((await store.get<any>(`krtu:buried.test.web:crashes:pw_bbbbbbbbbbbb:${b2!.reportId}`)).replay.length, 1, 'control: B\'s own frame goes');
 });
@@ -432,14 +432,14 @@ test("a frame made while another player came and went (A to B to A) is dropped: 
   const state = { owner: 'pw_aaaaaaaaaaaa', statsOn: true, session: 'ses_aaaaaaaaaaaaaaaaaaaa', level: 'a', turn: 0 };
   const store = memoryStore();
   const reports = bareReports(state, store);
-  (reports as any).replayEvery = 1000;
-  const making = (reports as any).takeReplayFrame();
+  (reports as any).capturer.replayEvery = 1000;
+  const making = (reports as any).capturer.takeReplayFrame();
   // B signs in before the frame is drawn and A comes back before it is encoded: the same owner, two changes.
   state.turn += 2;
   await making;
   const a = await reports.capture(new Error('after A to B to A'), { handled: true });
   assert.equal((await store.get<any>(`krtu:buried.test.web:crashes:pw_aaaaaaaaaaaa:${a!.reportId}`)).replay, null);
-  await (reports as any).takeReplayFrame();
+  await (reports as any).capturer.takeReplayFrame();
   const control = await reports.capture(new Error('untouched'), { handled: true });
   assert.equal((await store.get<any>(`krtu:buried.test.web:crashes:pw_aaaaaaaaaaaa:${control!.reportId}`)).replay.length, 1);
 });
@@ -452,12 +452,12 @@ test('the ring keeps the last 15 seconds: after ten minutes in the background a 
     const state = { owner: 'pw_aaaaaaaaaaaa', statsOn: true, session: 'ses_aaaaaaaaaaaaaaaaaaaa', level: 'a' };
     const store = memoryStore();
     const reports = bareReports(state, store);
-    (reports as any).replayEvery = 1000;
-    await (reports as any).takeReplayFrame();
+    (reports as any).capturer.replayEvery = 1000;
+    await (reports as any).capturer.takeReplayFrame();
     now += 600_000;
     const late = await reports.capture(new Error('ten minutes later'), { handled: true });
     assert.equal((await store.get<any>(`krtu:buried.test.web:crashes:pw_aaaaaaaaaaaa:${late!.reportId}`)).replay, null);
-    await (reports as any).takeReplayFrame();
+    await (reports as any).capturer.takeReplayFrame();
     now += 5_000;
     const soon = await reports.capture(new Error('five seconds later'), { handled: true });
     assert.equal((await store.get<any>(`krtu:buried.test.web:crashes:pw_aaaaaaaaaaaa:${soon!.reportId}`)).replay.length, 1);
@@ -475,7 +475,7 @@ test("a frame's time is when the canvas was copied: an encoding that ends ten mi
     const state = { owner: 'pw_aaaaaaaaaaaa', statsOn: true, session: 'ses_aaaaaaaaaaaaaaaaaaaa', level: 'a' };
     const store = memoryStore();
     const reports = bareReports(state, store);
-    (reports as any).replayEvery = 1000;
+    (reports as any).capturer.replayEvery = 1000;
     // The next encoding waits until the test lets it go, the clock moving meanwhile.
     let held: Promise<void> | null = null;
     const holdNext = (): (() => void) => {
@@ -497,7 +497,7 @@ test("a frame's time is when the canvas was copied: an encoding that ends ten mi
     };
     const kept = (id: string) => store.get<any>(`krtu:buried.test.web:crashes:pw_aaaaaaaaaaaa:${id}`);
     let release = holdNext();
-    const slow = (reports as any).takeReplayFrame();
+    const slow = (reports as any).capturer.takeReplayFrame();
     await new Promise((r) => setImmediate(r));
     now += 600_000;
     release();
@@ -507,7 +507,7 @@ test("a frame's time is when the canvas was copied: an encoding that ends ten mi
 
     const copiedAt = now;
     release = holdNext();
-    const quick = (reports as any).takeReplayFrame();
+    const quick = (reports as any).capturer.takeReplayFrame();
     await new Promise((r) => setImmediate(r));
     now += 2_000;
     release();
@@ -519,5 +519,85 @@ test("a frame's time is when the canvas was copied: an encoding that ends ten mi
   } finally {
     Date.now = realNow;
     (globalThis as any).OffscreenCanvas = realCanvas;
+  }
+});
+
+test('a launch record without a heartbeat time is over and judged (control: one still beating is alive)', () => {
+  const now = 10_000_000;
+  const broken = { ...launch('broken', now - 400_000, now - 300_000, false), beatAt: undefined } as unknown as ReturnType<typeof launch>;
+  const j = judgeLaunches([launch('alive', now - 60_000, now - 5_000, true), broken], now, []);
+  assert.deepEqual(j.dead.map((l) => l.id), ['broken']);
+});
+
+test('a relaunch within 30 seconds of a crash is told of it later in the same run, marked late, and its out-of-memory report is made then (control: one judged at the start is not late, a clean end tells nothing)', async () => {
+  const store = memoryStore();
+  const now = Date.now();
+  // Seen alive 28 s ago: still looks alive when this launch starts, and is over 3 s into it.
+  await store.set('krtu:buried.test.web:launch:fresh', launch('fresh', now - 60_000, now - 28_000, true, 0.97));
+  // Control: gone for good long ago, judged at the start.
+  await store.set('krtu:buried.test.web:launch:long-gone', launch('long-gone', now - 900_000, now - 800_000, true));
+  const server = new FakeServer();
+  const kept = new Map<string, Kept>();
+  crashRoutes(server, kept, { screenshot: false, replay: false });
+  const krtu = await started(server, {}, store);
+  try {
+    const told: Array<{ late: boolean; reportId: string | null }> = [];
+    (krtu as unknown as { p: { crashes: { onCrashedLastTime(l: (c: { late: boolean; reportId: string | null }) => void): void } } }).p.crashes.onCrashedLastTime((c) => told.push(c));
+    assert.deepEqual(told.map((t) => t.late), [false], 'the one judged at the start comes at once');
+    const first = krtu.crashedLastTime!;
+    assert.equal(first.late, false);
+    assert.equal(kept.size, 0);
+    await new Promise((resolve) => setTimeout(resolve, 5_200));
+    assert.deepEqual(told.map((t) => t.late), [false, true]);
+    assert.ok(told[1]!.reportId, 'the late one was reported');
+    assert.equal(krtu.crashedLastTime, first, 'what the start knew stays what the property says');
+    await krtu.flush();
+    assert.equal(kept.size, 1);
+    assert.deepEqual([...kept.values()][0]!.body.kind, 'OOM');
+    assert.deepEqual(await store.keys('krtu:buried.test.web:launch:fresh'), [], 'judged once');
+  } finally {
+    await krtu.shutdown();
+  }
+  const next = new FakeServer();
+  crashRoutes(next, new Map(), { screenshot: false, replay: false });
+  const again = await started(next, {}, store);
+  try {
+    assert.equal(again.crashedLastTime, null);
+  } finally {
+    await again.shutdown();
+  }
+});
+
+test('a crash report the server refuses with an error of its own does not block the ones behind it, and is given up only after the server kept taking others (control: a server that is down gives nothing up)', async () => {
+  const server = new FakeServer();
+  const kept = new Map<string, Kept>();
+  crashRoutes(server, kept, { screenshot: false, replay: false });
+  const take = server['routes'].get('POST /v1/me/crashes')!;
+  let down = false;
+  server.on('POST', '/v1/me/crashes', async (call) => {
+    if (down || call.json.message === 'poison') return { status: 500, json: { error: { code: 'internal_error', message: 'x' } } };
+    return take(call);
+  });
+  const krtu = await started(server);
+  try {
+    const sender = (krtu as unknown as { p: { crashes: { resetBackoff(): void } } }).p.crashes;
+    down = true;
+    for (const message of ['poison', 'first', 'second']) await krtu.reportCrash(new Error(message));
+    for (let i = 0; i < 8; i += 1) {
+      sender.resetBackoff();
+      await krtu.flush();
+    }
+    assert.equal((await krtu.waiting()).crashReports, 3, 'a server that is down: nothing given up, however often');
+    down = false;
+    sender.resetBackoff();
+    const behind = await krtu.flush();
+    assert.equal(behind.crashes.sent, 2, 'the two behind the refused one went');
+    assert.equal((await krtu.waiting()).crashReports, 1);
+    sender.resetBackoff();
+    const last = await krtu.flush();
+    assert.deepEqual(last.crashes.dropped.map((d) => [d.code, d.part]), [['internal_error', 'report']], 'refused again after the server took others: given up');
+    assert.equal((await krtu.waiting()).crashReports, 0);
+  } finally {
+    await krtu.shutdown();
   }
 });

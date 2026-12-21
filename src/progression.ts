@@ -1,5 +1,5 @@
 import type { FamilyData } from './families.js';
-import { ANON } from './events.js';
+import { ANONYMOUS } from './playerData.js';
 import type { KrtuStore } from './store.js';
 
 export interface LevelRef {
@@ -40,13 +40,18 @@ export class ProgressionTracker {
   private live(): Attempt | null {
     const owner = this.owner();
     // Before any player there is only the anonymous one: its level goes on to the first player, like its events.
-    if (this.current?.owner === ANON) this.current.owner = owner;
+    if (this.current?.owner === ANONYMOUS) this.current.owner = owner;
     if (this.current && this.current.owner !== owner) this.current = null;
     return this.current;
   }
 
   private key(owner: string): string {
     return `krtu:${this.clientId}:levels:${owner}`;
+  }
+
+  /** The account is gone: the levels counted for it go. */
+  async delete(owner: string): Promise<void> {
+    await this.store.delete(this.key(owner));
   }
 
   private ref(level: LevelRef): string {

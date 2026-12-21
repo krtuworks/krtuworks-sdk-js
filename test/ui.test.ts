@@ -479,3 +479,36 @@ test("another player signing in while the corner is up, or while a refused answe
   assert.deepEqual(sent, [], 'nothing went');
   await krtu.shutdown();
 });
+
+test('a first launch that needs the server waits on a connect screen with its own sentence, then goes on once the server answers; control: without the setting no such screen', async () => {
+  for (const setting of ['online', undefined] as const) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    const base = options(server);
+    server.offline.add('/v1/apps/buried/config');
+    const krtu = await Krtuworks.initialize({ ...base, config: { ...base.config, ...(setting ? { firstLaunch: setting } : {}) } });
+    const connect = (screen: UiScreen): UiAnswer => {
+      assert.deepEqual(screen, { kind: 'error', message: textFor({}, 'error.firstLaunch'), retry: true });
+      configRoute(server, {});
+      server.offline.delete('/v1/apps/buried/config');
+      return { kind: 'retry' };
+    };
+    const host = scripted(setting ? [connect, birth(2000, 1, 1)] : [birth(2000, 1, 1)]);
+    assert.equal((await new KrtuworksUi(krtu, host.host, { now: () => NOW }).ensurePlayer()).status, 'signedIn');
+    assert.deepEqual(host.shown.map((s) => s.kind), setting ? ['error', 'age'] : ['age']);
+    await krtu.shutdown();
+  }
+});
+
+test('a first launch that needs the server stays out when the player gives up on the connect screen', async () => {
+  const server = new FakeServer();
+  guestRoutes(server);
+  const base = options(server);
+  server.offline.add('/v1/apps/buried/config');
+  const krtu = await Krtuworks.initialize({ ...base, config: { ...base.config, firstLaunch: 'online' } });
+  const host = scripted([() => ({ kind: 'continue' })]);
+  assert.deepEqual(await new KrtuworksUi(krtu, host.host, { now: () => NOW }).ensurePlayer(), { status: 'offline', reason: 'unavailable' });
+  assert.deepEqual(host.shown.map((s) => s.kind), ['error']);
+  assert.equal(guestGrants(server).length, 0);
+  await krtu.shutdown();
+});

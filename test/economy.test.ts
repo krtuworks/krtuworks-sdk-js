@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Krtuworks } from '../src/client.js';
 import { MODULES } from '../src/config.js';
+import { PURCHASE_STATUSES, inventoryOf, purchaseOf } from '../src/economy.js';
+import type { StoreName } from '../src/economy/model.js';
 import { KrtuworksError } from '../src/errors.js';
 import { memoryStore } from '../src/store.js';
+import { catalogOf } from '../src/economy/catalog.js';
 import { FakeServer, guestRoutes, options } from './fakeServer.js';
 
 const BIG = '123456789012345678901234567890123456';
@@ -76,7 +79,10 @@ async function setup(fill?: (body: any) => { status?: number; json: unknown }) {
           key: 'season-pass',
           name: 'Season pass',
           seasonBound: true,
-          contents: [{ item: 'venues', name: 'Venues', kind: 'DURABLE', qty: 1 }],
+          contents: [
+            { item: 'venues', name: 'Venues', kind: 'DURABLE', qty: 1 },
+            { currency: 'coin', amount: 500, name: 'Coins', kind: 'CURRENCY', qty: 1 },
+          ],
           offerId: null,
           price: null,
           available: false,
@@ -107,6 +113,56 @@ async function setup(fill?: (body: any) => { status?: number; json: unknown }) {
   return { server, krtu };
 }
 
+test('the inventory answers the running season of every track next to the main one; an answer without tracks reads as main alone (control)', () => {
+  const season = (key: string) => ({ key, startsAt: '2026-12-01T00:00:00Z', endsAt: '2027-03-01T00:00:00Z', salesOpen: true });
+  const two = inventoryOf({ ...inventory('1'), seasons: { main: season('s1'), arena: season('a1'), night: null } }, false);
+  assert.equal(two.season?.key, 's1');
+  assert.deepEqual(two.currentSeasons, { main: 's1', arena: 'a1', night: null });
+  assert.equal(two.seasons.arena?.key, 'a1');
+  assert.equal(two.seasons.night, null);
+  const old = inventoryOf(inventory('1'), false);
+  assert.deepEqual(old.currentSeasons, { main: 's1' });
+  assert.equal(old.seasons.main?.salesOpen, true);
+  const none = inventoryOf({ ...inventory('1'), season: null }, false);
+  assert.deepEqual(none.currentSeasons, { main: null });
+});
+
+test('a season carries its name and theme; an answer without them reads as an empty name and no theme (control)', () => {
+  const named = inventoryOf({ ...inventory('1'), season: { key: 's1', name: 'Winter', theme: 'snow', startsAt: '2026-12-01T00:00:00Z', endsAt: '2027-03-01T00:00:00Z', salesOpen: true } }, false);
+  assert.equal(named.season?.name, 'Winter');
+  assert.equal(named.season?.theme, 'snow');
+  const old = inventoryOf(inventory('1'), false);
+  assert.equal(old.season?.name, '');
+  assert.equal(old.season?.theme, null);
+});
+
+test('a catalog line names what it gives instead when the item is owned, and a purchase names the item it replaced (control: lines without them)', () => {
+  const catalog = catalogOf({ products: [{ key: 'pass', name: 'Pass', contents: [{ item: 'skin', name: 'Skin', kind: 'DURABLE', qty: 1, ifOwned: { currency: 'token', amount: 50, name: 'Tokens' } }, { item: 'hat', name: 'Hat', kind: 'DURABLE', qty: 1 }] }] });
+  assert.deepEqual(catalog.products[0].contents[0].ifOwned, { currency: 'token', amount: 50, name: 'Tokens' });
+  assert.equal(catalog.products[0].contents[1].ifOwned, null);
+  const bought = purchaseOf({ ...purchase('ord_dddddddddddddddddddd', 'SUCCEEDED'), granted: [{ currency: 'token', amount: 50, insteadOf: 'skin' }, { currency: 'token', amount: 100 }] });
+  assert.equal(bought.granted?.[0].insteadOf, 'skin');
+  assert.equal(bought.granted?.[1].insteadOf, null);
+});
+
+test('the inventory read carries the SDK language, and none without one (control)', async () => {
+  const seen: Array<string | null> = [];
+  for (const locale of ['tr', undefined]) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    server.on('GET', '/v1/me/economy', (call) => {
+      seen.push(call.query.get('locale'));
+      return { json: inventory('1') };
+    });
+    const krtu = await Krtuworks.initialize(options(server, { store: memoryStore(), ...(locale ? { locale } : {}) }));
+    await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
+    await krtu.ready();
+    await krtu.economy.inventory();
+    await krtu.shutdown();
+  }
+  assert.deepEqual(seen, ['tr', null]);
+});
+
 test('the inventory keeps the balance as decimal text past any number, is kept on the device as a stale copy, and a server answer tells the listener (control: no copy before the first read)', async () => {
   const { krtu } = await setup();
   assert.equal(await krtu.economy.keptInventory(), null);
@@ -130,6 +186,9 @@ test('the catalog of a web session names why it has no offer, and the token pric
   assert.equal(catalog.products[0].unavailable, 'platform_not_supported');
   assert.equal(catalog.products[0].offerId, null);
   assert.equal(catalog.products[0].contents[0].kind, 'DURABLE');
+  // an item line carries no currency (control); a currency line carries the currency and the amount
+  assert.deepEqual(catalog.products[0].contents[0], { item: 'venues', name: 'Venues', kind: 'DURABLE', qty: 1, currency: null, amount: null, ifOwned: null });
+  assert.deepEqual(catalog.products[0].contents[1], { item: '', name: 'Coins', kind: 'CURRENCY', qty: 1, currency: 'coin', amount: 500, ifOwned: null });
   assert.deepEqual(catalog.items[0].price, { currency: 'token', amount: 50 });
   await krtu.shutdown();
 });
@@ -143,6 +202,72 @@ test('NOT_COMPLETED is its own status with the support link; FAILED has none; a 
   assert.equal(failed.status, 'FAILED');
   assert.equal(failed.supportUrl, null);
   assert.equal(unknown.status, 'ON_HOLD');
+  await krtu.shutdown();
+});
+
+test('a store the server names that this version does not know is passed through as it came (control: a known one is too)', async () => {
+  const { krtu, server } = await setup();
+  server.on('GET', '/v1/me/economy/purchases', () => ({
+    json: {
+      purchases: ['ATARI_SHOP', 'GOOGLE_PLAY'].map((store, i) => ({
+        ...purchase(`ord_${String(i).repeat(20)}`, 'AWAITING_STORE'),
+        steamOrderId: null,
+        store: { store, productId: 'com.example.pass', accountToken: '0193a000-0000-4000-8000-0000000000bb' },
+      })),
+      serverTime: new Date().toISOString(),
+    },
+  }));
+  const stores: StoreName[] = (await krtu.economy.purchases()).map((p) => p.store!.store);
+  assert.deepEqual(stores, ['ATARI_SHOP', 'GOOGLE_PLAY']);
+});
+
+test('a mobile purchase carries its store side and a second sale its duplicate action; a web purchase has neither (control)', async () => {
+  const { krtu, server } = await setup();
+  server.on('GET', '/v1/me/economy/purchases', () => ({
+    json: {
+      purchases: [
+        {
+          ...purchase('ord_dddddddddddddddddddd', 'AWAITING_STORE'),
+          steamOrderId: null,
+          store: { store: 'APP_STORE', productId: 'com.example.pass.s2', accountToken: '0193a000-0000-4000-8000-0000000000bb' },
+          duplicate: { action: 'REQUEST_REFUND', transactionId: '2000000123456' },
+        },
+        purchase('ord_eeeeeeeeeeeeeeeeeeee', 'COMPLETED'),
+      ],
+      serverTime: new Date().toISOString(),
+    },
+  }));
+  const [mobile, web] = await krtu.economy.purchases();
+  assert.equal(mobile.status, 'AWAITING_STORE');
+  assert.ok(PURCHASE_STATUSES.includes('AWAITING_STORE'));
+  assert.deepEqual(mobile.store, { store: 'APP_STORE', productId: 'com.example.pass.s2', accountToken: '0193a000-0000-4000-8000-0000000000bb' });
+  assert.deepEqual(mobile.duplicate, { action: 'REQUEST_REFUND', transactionId: '2000000123456' });
+  assert.equal(mobile.steamOrderId, null);
+  assert.equal(web.steamOrderId, '42');
+  assert.equal(web.store, null);
+  assert.equal(web.duplicate, null);
+  await krtu.shutdown();
+});
+
+test('a store-priced catalog product has no price and names its store product; a web one has neither (control)', async () => {
+  const { krtu, server } = await setup();
+  server.on('GET', '/v1/me/economy/catalog', () => ({
+    json: {
+      products: [
+        { key: 'season-pass', name: 'Season pass', seasonBound: true, contents: [], offerId: 'ofr_x', price: null, priceSource: 'STORE', store: { productId: 'com.example.pass.s2' }, available: false, unavailable: 'store_sku_missing' },
+        { key: 'ad-free', name: 'Ad free', seasonBound: false, contents: [], offerId: null, price: null, available: false, unavailable: 'platform_not_supported' },
+      ],
+      items: [],
+      serverTime: new Date().toISOString(),
+    },
+  }));
+  const [mobile, web] = (await krtu.economy.catalog()).products;
+  assert.equal(mobile.price, null);
+  assert.equal(mobile.priceSource, 'STORE');
+  assert.deepEqual(mobile.store, { productId: 'com.example.pass.s2' });
+  assert.equal(mobile.unavailable, 'store_sku_missing');
+  assert.equal(web.priceSource, null);
+  assert.equal(web.store, null);
   await krtu.shutdown();
 });
 
@@ -1140,4 +1265,264 @@ test('two instances sharing a store fill the same slot from one snapshot with di
     await a.shutdown();
     await b.shutdown();
   }
+});
+
+/** A server for the item writes: one commit per request id, as the server does; `drop` loses the n-th answer after committing it. */
+async function itemServer(opts: { dropFirstAnswer?: boolean; stacks?: Array<{ item: string; count: number }>; balance?: string } = {}) {
+  const server = new FakeServer();
+  guestRoutes(server);
+  let balance = opts.balance ?? '100';
+  let count = 0;
+  const bought = new Map<string, Record<string, unknown>>();
+  const used = new Map<string, Record<string, unknown>>();
+  let dropped = !opts.dropFirstAnswer;
+  server.on('GET', '/v1/me/economy', () => ({ json: { ...inventory(balance), stacks: opts.stacks ?? (count > 0 ? [{ item: 'potion', count }] : []) } }));
+  server.on('POST', '/v1/me/economy/items/potion/buy', (call) => {
+    const earlier = bought.get(call.json.requestId);
+    let answer: Record<string, unknown>;
+    if (earlier) answer = { ...earlier, replayed: true };
+    else {
+      const qty = call.json.qty ?? 1;
+      count += qty;
+      balance = String(Number(balance) - 10 * qty);
+      answer = { item: 'potion', qty, wallet: { currency: 'coin', balance }, count, replayed: false };
+      bought.set(call.json.requestId, answer);
+    }
+    if (!dropped) {
+      dropped = true;
+      throw new TypeError('connection dropped');
+    }
+    return { json: answer };
+  });
+  server.on('POST', '/v1/me/economy/items/potion/consume', (call) => {
+    const earlier = used.get(call.json.requestId);
+    if (earlier) return { json: { ...earlier, replayed: true } };
+    count -= call.json.qty;
+    const answer = { item: 'potion', consumed: call.json.qty, count, replayed: false };
+    used.set(call.json.requestId, answer);
+    return { json: answer };
+  });
+  server.on('POST', '/v1/me/economy/items/gem/buy', () => ({ status: 422, json: { error: { code: 'item_not_for_sale', message: 'x' } } }));
+  const krtu = await Krtuworks.initialize(options(server, { store: memoryStore() }));
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
+  await krtu.ready();
+  return { server, krtu };
+}
+
+test('buyItem sends the item, the quantity and a request id of its own, and answers the wallet and the count (control: no qty is left out of the body)', async () => {
+  const { server, krtu } = await itemServer();
+  const one = await krtu.economy.buyItem('potion');
+  assert.deepEqual(one, { item: 'potion', qty: 1, wallet: { currency: 'coin', balance: '90' }, count: 1, replayed: false });
+  const three = await krtu.economy.buyItem('potion', 3);
+  assert.equal(three.qty, 3);
+  assert.equal(three.count, 4);
+  const posts = server.calls.filter((c) => c.method === 'POST' && c.path === '/v1/me/economy/items/potion/buy');
+  assert.equal('qty' in posts[0].json, false);
+  assert.equal(posts[1].json.qty, 3);
+  assert.match(posts[0].json.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.notEqual(posts[0].json.requestId, posts[1].json.requestId, 'every call has a request id of its own');
+  assert.deepEqual(Object.keys(posts[0].json).sort(), ['requestId']);
+  await krtu.shutdown();
+});
+
+test('buyItem whose answer was lost is sent again with the same request id and charged once (control: a clean call is one send)', async () => {
+  const lost = await itemServer({ dropFirstAnswer: true });
+  const result = await lost.krtu.economy.buyItem('potion', 2);
+  const posts = lost.server.calls.filter((c) => c.path === '/v1/me/economy/items/potion/buy');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].json.requestId, posts[1].json.requestId);
+  assert.equal(result.replayed, true);
+  assert.equal(result.wallet?.balance, '80', 'charged once for two potions');
+  assert.equal(result.count, 2);
+  await lost.krtu.shutdown();
+  const clean = await itemServer();
+  await clean.krtu.economy.buyItem('potion');
+  assert.equal(clean.server.calls.filter((c) => c.path === '/v1/me/economy/items/potion/buy').length, 1);
+  await clean.krtu.shutdown();
+});
+
+test('a refused buy is final: no second send, the server code reaches the game', async () => {
+  const { server, krtu } = await itemServer();
+  await assert.rejects(krtu.economy.buyItem('gem'), (err: KrtuworksError) => err.code === 'item_not_for_sale' && err.status === 422);
+  assert.equal(server.calls.filter((c) => c.path === '/v1/me/economy/items/gem/buy').length, 1);
+  await krtu.shutdown();
+});
+
+test('consume sends the quantity and a request id, answers the count left, and each call has a request id of its own', async () => {
+  const { server, krtu } = await itemServer();
+  await krtu.economy.buyItem('potion', 5);
+  const used = await krtu.economy.consume('potion', 2);
+  assert.deepEqual(used, { item: 'potion', consumed: 2, count: 3, replayed: false });
+  const post = server.calls.filter((c) => c.path === '/v1/me/economy/items/potion/consume')[0];
+  assert.deepEqual(Object.keys(post.json).sort(), ['qty', 'requestId']);
+  assert.equal(post.json.qty, 2);
+  const again = await krtu.economy.consume('potion', 1);
+  assert.equal(again.count, 2, 'a new call is a new request id');
+  await krtu.shutdown();
+});
+
+test('a quantity that is not a whole number of 1 or more is refused on the device, nothing is sent (control: 1 is sent)', async () => {
+  const { server, krtu } = await itemServer();
+  await assert.rejects(krtu.economy.buyItem('potion', 0), TypeError);
+  await assert.rejects(krtu.economy.buyItem('potion', 1.5), TypeError);
+  await assert.rejects(krtu.economy.consume('potion', 0), TypeError);
+  await assert.rejects(krtu.economy.consume('potion', -2), TypeError);
+  assert.equal(server.calls.filter((c) => c.path.startsWith('/v1/me/economy/items/')).length, 0);
+  await krtu.economy.consume('potion', 1);
+  assert.equal(server.calls.filter((c) => c.path.startsWith('/v1/me/economy/items/')).length, 1);
+  await krtu.shutdown();
+});
+
+test('the inventory parses stacks, and a negative balance stays the text the server sent (control: a positive one too)', async () => {
+  const { krtu } = await itemServer({ stacks: [{ item: 'potion', count: 3 }, { item: 'key', count: 1 }], balance: '-12.50' });
+  const seen = await krtu.economy.inventory();
+  assert.deepEqual(seen.stacks, [{ item: 'potion', count: 3 }, { item: 'key', count: 1 }]);
+  assert.equal(seen.wallets[0].balance, '-12.50');
+  assert.equal((await krtu.economy.keptInventory())?.wallets[0].balance, '-12.50');
+  await krtu.shutdown();
+  const owing = await itemServer({ balance: '-0.000000000000000001' });
+  assert.equal((await owing.krtu.economy.inventory()).wallets[0].balance, '-0.000000000000000001');
+  await owing.krtu.shutdown();
+});
+
+test('a buy that overdraws is answered with the negative balance as text (the server allows a debt after a refund)', async () => {
+  const { krtu } = await itemServer({ balance: '5' });
+  const result = await krtu.economy.buyItem('potion');
+  assert.equal(result.wallet?.balance, '-5');
+  await krtu.shutdown();
+});
+
+test('after a buy the kept inventory is read again: the listener hears the new balance and stacks (control: no copy kept, no read)', async () => {
+  const { server, krtu } = await itemServer();
+  const heard: Array<{ balance: string; stacks: number }> = [];
+  krtu.economy.onChanged((inv) => heard.push({ balance: inv.wallets[0].balance, stacks: inv.stacks.length }));
+  const reads = () => server.calls.filter((c) => c.method === 'GET' && c.path === '/v1/me/economy').length;
+  await krtu.economy.buyItem('potion');
+  assert.equal(reads(), 0, 'without a kept copy there is nothing to refresh');
+  await krtu.economy.inventory();
+  assert.equal(reads(), 1);
+  await krtu.economy.buyItem('potion');
+  assert.equal(reads(), 2);
+  assert.deepEqual(heard[heard.length - 1], { balance: '80', stacks: 1 });
+  await krtu.shutdown();
+});
+
+/** An app with two slot groups: `default` (slot 1 filled in the answer's slots) and `emotes`, each with a slot 1. */
+async function groupsServer() {
+  const server = new FakeServer();
+  guestRoutes(server);
+  const emote = (index: number, emptyVersion: string) => ({ ...slot(index, emptyVersion) });
+  server.on('GET', '/v1/me/economy', () => ({
+    json: {
+      ...inventory('100'),
+      slots: [slot(1, '0'), slot(2, '3')],
+      slotGroups: [
+        { key: 'default', name: 'Default', capacity: 3, slots: [slot(1, '0'), slot(2, '3')] },
+        { key: 'emotes', name: 'Emotes', capacity: 2, slots: [emote(1, '7'), emote(2, '0')] },
+      ],
+    },
+  }));
+  const krtu = await Krtuworks.initialize(options(server, { store: memoryStore() }));
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
+  await krtu.ready();
+  return { server, krtu };
+}
+
+test('the inventory lists every slot group with its slots; `slots` stays the default group\'s (control: an answer without groups reads as the one default group)', async () => {
+  const { krtu } = await groupsServer();
+  const inv = await krtu.economy.inventory();
+  assert.deepEqual(inv.slots.map((s) => [s.group, s.index]), [['default', 1], ['default', 2]]);
+  assert.deepEqual(inv.slotGroups.map((g) => [g.key, g.capacity, g.slots.map((s) => `${s.group}/${s.index}/${s.emptyVersion}`)]), [
+    ['default', 3, ['default/1/0', 'default/2/3']],
+    ['emotes', 2, ['emotes/1/7', 'emotes/2/0']],
+  ]);
+  const legacy = inventoryOf(inventory('1') as any, false);
+  assert.deepEqual(legacy.slotGroups.map((g) => [g.key, g.slots.length]), [['default', 2]]);
+  await krtu.shutdown();
+});
+
+test('a fill of a slot in another group is sent on the group\'s path with that group\'s version; the default group keeps its own path and body (control)', async () => {
+  const { server, krtu } = await groupsServer();
+  const answerFor = (group: string, index: number, call: any) => ({
+    json: { slot: { ...slot(index, call.json.emptyVersion, call.json.itemKey) }, group, wallet: { currency: 'token', balance: '50' }, instanceId: '0193a000-0000-7000-8000-0000000000aa', replayed: false },
+  });
+  server.on('POST', '/v1/me/economy/slot-groups/emotes/slots/1/fill', (call) => answerFor('emotes', 1, call));
+  server.on('POST', '/v1/me/economy/slots/1/fill', (call) => answerFor('default', 1, call));
+  await krtu.economy.inventory();
+  const fresh = await krtu.economy.fillSlot(1, 'wave', 'emotes');
+  assert.equal(fresh.slot.group, 'emotes');
+  const groupCall = server.calls.find((c) => c.path === '/v1/me/economy/slot-groups/emotes/slots/1/fill')!;
+  assert.equal(groupCall.json.emptyVersion, '7', 'the version of the emotes slot, not the default slot 1');
+  assert.deepEqual(Object.keys(groupCall.json).sort(), ['emptyVersion', 'itemKey', 'requestId']);
+  await krtu.economy.fillSlot(1, 'sprint');
+  const defaultCall = server.calls.find((c) => c.path === '/v1/me/economy/slots/1/fill')!;
+  assert.equal(defaultCall.json.emptyVersion, '0');
+  assert.deepEqual(Object.keys(defaultCall.json).sort(), ['emptyVersion', 'itemKey', 'requestId']);
+  const kept = await krtu.economy.keptInventory();
+  assert.equal(kept?.slotGroups.find((g) => g.key === 'emotes')?.slots[0].state, 'FILLED');
+  assert.equal(kept?.slots[0].state, 'FILLED', 'the default slot is filled too, by its own fill');
+  await krtu.shutdown();
+});
+
+test('slot 1 of two groups are two slots: two offline fills are pending side by side under their own groups and are sent again as they were (control: the same group joins)', async () => {
+  const { server, krtu } = await groupsServer();
+  await krtu.economy.inventory();
+  const requests: Array<{ path: string; requestId: string }> = [];
+  server.on('POST', '/v1/me/economy/slot-groups/emotes/slots/1/fill', (call) => {
+    requests.push({ path: call.path, requestId: call.json.requestId });
+    return { json: { slot: slot(1, call.json.emptyVersion, call.json.itemKey), group: 'emotes', wallet: { currency: 'token', balance: '50' }, instanceId: '0193a000-0000-7000-8000-0000000000aa', replayed: false } };
+  });
+  server.on('POST', '/v1/me/economy/slots/1/fill', (call) => {
+    requests.push({ path: call.path, requestId: call.json.requestId });
+    return { json: { slot: slot(1, call.json.emptyVersion, call.json.itemKey), group: 'default', wallet: { currency: 'token', balance: '50' }, instanceId: '0193a000-0000-7000-8000-0000000000bb', replayed: false } };
+  });
+  server.offline.add('/v1/me/economy/slot-groups/emotes/slots/1/fill');
+  server.offline.add('/v1/me/economy/slots/1/fill');
+  const both = Promise.allSettled([krtu.economy.fillSlot(1, 'wave', 'emotes'), krtu.economy.fillSlot(1, 'sprint')]);
+  await wait(80);
+  const pending = await krtu.economy.keptInventory();
+  assert.deepEqual(pending?.slotGroups.map((g) => [g.key, g.slots.map((s) => s.pendingFill)]), [['default', [true, false]], ['emotes', [true, false]]], 'each group marks its own slot 1');
+  server.offline.clear();
+  await both;
+  assert.equal(new Set(requests.map((r) => r.requestId)).size, 2, 'two requests of their own, one per group');
+  assert.deepEqual(requests.map((r) => r.path).sort(), ['/v1/me/economy/slot-groups/emotes/slots/1/fill', '/v1/me/economy/slots/1/fill']);
+  await krtu.shutdown();
+});
+
+test('a pending fill written before slot groups (no group in the record) is the default group\'s: a read sends it again on the old path with its request id', async () => {
+  const server = new FakeServer();
+  guestRoutes(server);
+  server.on('GET', '/v1/me/economy', () => ({ json: inventory('100') }));
+  const sent: Array<{ path: string; requestId: string }> = [];
+  server.on('POST', '/v1/me/economy/slots/1/fill', (call) => {
+    sent.push({ path: call.path, requestId: call.json.requestId });
+    return { json: { slot: slot(1, call.json.emptyVersion, call.json.itemKey), wallet: { currency: 'token', balance: '50' }, instanceId: '0193a000-0000-7000-8000-0000000000aa', replayed: true } };
+  });
+  const store = memoryStore();
+  const krtu = await Krtuworks.initialize(options(server, { store }));
+  await krtu.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
+  await krtu.ready();
+  await krtu.economy.inventory();
+  const key = `${(await store.keys('krtu:')).find((k) => /:economy:[^:]+$/.test(k))}:pending`;
+  await store.set(key, [{ index: 1, itemKey: 'sprint', emptyVersion: '0', requestId: '0193a000-0000-7000-8000-0000000000ee', createdAt: Date.now() }]);
+  const read = await krtu.economy.inventory();
+  await wait(80);
+  assert.equal(read.slots[0].pendingFill, true, 'the legacy record marks the default group\'s slot 1');
+  assert.deepEqual(sent, [{ path: '/v1/me/economy/slots/1/fill', requestId: '0193a000-0000-7000-8000-0000000000ee' }]);
+  await krtu.shutdown();
+});
+
+test('a purchase lists the item entries and the currency entries it granted', () => {
+  const bought = purchaseOf({
+    ...purchase('ord_dddddddddddddddddddd', 'SUCCEEDED'),
+    granted: [
+      { item: 'venues', scope: null, instanceIds: [], qty: 2 },
+      { currency: 'coin', amount: 500 },
+    ],
+  });
+  assert.deepEqual(bought.granted, [
+    { item: 'venues', scope: null, instanceIds: [], qty: 2, currency: null, amount: null, insteadOf: null },
+    { item: '', scope: null, instanceIds: [], qty: null, currency: 'coin', amount: 500, insteadOf: null },
+  ]);
+  assert.equal(purchaseOf(purchase('ord_eeeeeeeeeeeeeeeeeeee', 'FAILED')).granted, null);
 });

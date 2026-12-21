@@ -46,6 +46,10 @@ export async function signProof(key: DeviceKey, claims: { nonce: string; clientI
     JSON.stringify({ nonce: claims.nonce, client_id: claims.clientId, purpose: claims.purpose, key_thumbprint: key.thumbprint, iat: claims.iat }),
   );
   const input = `${header}.${payload}`;
-  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key.privateKey, new TextEncoder().encode(input));
-  return `${input}.${base64Url(signature)}`;
+  return `${input}.${await signText(key, input)}`;
+}
+
+/** ES256 over the UTF-8 bytes of `text`: raw r||s (IEEE P1363, 64 bytes), base64url without padding. */
+export async function signText(key: DeviceKey, text: string): Promise<string> {
+  return base64Url(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key.privateKey, new TextEncoder().encode(text)));
 }

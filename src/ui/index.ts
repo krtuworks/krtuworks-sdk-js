@@ -21,7 +21,7 @@ export {
   type UiScreen,
 } from './core.js';
 export { DECK_MIN_TEXT_PX, UI_CSS, UI_MIN_UNIT_PX, UI_UNIT_PX, defineElements, domHost, pageMemory, scaleUnit, type UiTheme } from './dom.js';
-export { FIRST_PICTURE_WAIT_MS, INPUT_GUARD_MS } from './announcementsDom.js';
+export { FIRST_PICTURE_WAIT_MS, INPUT_GUARD_MS } from './announcements/draw.js';
 export { MIN_AGE, ageOn, checkBirth, dateOrder, type DateOrder } from './format.js';
 export { UI_TEXTS, textFor, type UiTextKey, type UiTexts } from './texts.js';
 

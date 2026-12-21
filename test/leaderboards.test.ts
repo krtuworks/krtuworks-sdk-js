@@ -248,6 +248,37 @@ test('reads: entries ask for the scope, limit and offset; a module that is off a
   await krtu.shutdown();
 });
 
+test('a finished period is read with `period` and the periods are listed; a board that never resets sends nothing extra; a deleted player is marked', async () => {
+  const server = new FakeServer();
+  const krtu = await client(server);
+  server.on('GET', '/v1/leaderboards/daily/entries', (call) => ({
+    json: call.query.get('period') === '2026-12-07'
+      ? { key: 'daily', scope: 'global', sortOrder: 'DESC', display: 'NUMERIC', total: 2, resetKind: 'DAILY', allTimeKey: 'best', period: '2026-12-07', startsAt: '2026-12-07T00:00:00.000Z', endsAt: '2026-12-08T00:00:00.000Z', periodEntries: 40,
+          entries: [{ rank: 1, subject: 'pw_a', name: 'ada', score: 9, details: null, updatedAt: '2026-12-07T10:00:00.000Z', you: false, deleted: false }, { rank: 2, subject: null, name: null, score: 7, details: null, updatedAt: '2026-12-07T09:00:00.000Z', you: false, deleted: true }] }
+      : { key: 'daily', scope: 'global', sortOrder: 'DESC', display: 'NUMERIC', total: 0, resetKind: 'DAILY', allTimeKey: 'best', period: '2026-12-08', entries: [] },
+  }));
+  server.on('GET', '/v1/leaderboards/daily/periods', () => ({
+    json: { key: 'daily', resetKind: 'DAILY', allTimeKey: 'best', current: '2026-12-08', total: 1, periods: [{ period: '2026-12-07', startsAt: '2026-12-07T00:00:00.000Z', endsAt: '2026-12-08T00:00:00.000Z', entries: 40, archived: 40 }] },
+  }));
+  server.on('GET', '/v1/leaderboards/forever/periods', () => ({ json: { key: 'forever', resetKind: 'NONE', allTimeKey: null, current: null, total: 0, periods: [] } }));
+  server.on('GET', '/v1/leaderboards/forever/entries', () => ({ json: { key: 'forever', scope: 'global', sortOrder: 'DESC', display: 'NUMERIC', total: 0, entries: [] } }));
+  const past = await krtu.getLeaderboardEntries('daily', { period: '2026-12-07', limit: 10 });
+  const call = server.calls.find((c) => c.path === '/v1/leaderboards/daily/entries')!;
+  assert.deepEqual([call.query.get('period'), call.query.get('limit')], ['2026-12-07', '10']);
+  assert.deepEqual([past.period, past.periodEntries, past.entries[1]!.deleted, past.entries[1]!.name, past.entries[0]!.deleted], ['2026-12-07', 40, true, null, false]);
+  const now = await krtu.getLeaderboardEntries('daily');
+  const plain = server.calls.filter((c) => c.path === '/v1/leaderboards/daily/entries').pop()!;
+  assert.equal(plain.query.get('period'), null, 'no period is sent unless the game asks for one');
+  assert.equal(now.period, '2026-12-08');
+  const periods = await krtu.getLeaderboardPeriods('daily', { limit: 5 });
+  assert.deepEqual([periods.current, periods.total, periods.periods[0]!.period, periods.periods[0]!.archived], ['2026-12-08', 1, '2026-12-07', 40]);
+  assert.equal(server.calls.find((c) => c.path === '/v1/leaderboards/daily/periods')!.query.get('limit'), '5');
+  const none = await krtu.getLeaderboardPeriods('forever');
+  assert.deepEqual([none.resetKind, none.periods.length], ['NONE', 0]);
+  assert.equal(((await krtu.getLeaderboardEntries('forever')) as { period?: unknown }).period, undefined, 'a board that never resets has no period');
+  await krtu.shutdown();
+});
+
 test('a refusal that names neither type nor key is matched by its op id (an achievement refusal ends the unlock; control: the stat next to it is applied)', async () => {
   const server = new FakeServer();
   const { progress, identity } = await signedIn(server);

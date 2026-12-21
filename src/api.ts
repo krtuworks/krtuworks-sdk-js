@@ -1,7 +1,7 @@
 import type { Clock } from './clock.js';
 import type { ResolvedOptions } from './config.js';
-import { KrtuworksError } from './errors.js';
 import type { Identity } from './identity.js';
+import { callAsOwner, callOwner, contextChanged } from './ownerCall.js';
 import { errorOf, send, type Answer } from './transport.js';
 
 export interface PlayerCall {
@@ -23,11 +23,6 @@ export interface PlayerCall {
   /** How long the request may take, answer included (default: the transport's limit). Past it the call fails as `network_error`. */
   timeoutMs?: number;
 }
-
-const contextChanged = (): KrtuworksError => new KrtuworksError('context_changed', 'The player changed while the call ran; it was dropped.');
-
-/** 401 codes that a forced token refresh can cure. */
-const REFRESHABLE: ReadonlySet<string> = new Set(['token_expired', 'token_revoked', 'invalid_token']);
 
 /** The player's calls to the server (`/v1`, Bearer + X-Krtu-Build). */
 export class Api {
@@ -60,40 +55,16 @@ export class Api {
    */
   async player(path: string, call: PlayerCall = {}): Promise<Answer> {
     const generation = this.identity.generation;
-    const owner = call.owner ?? this.identity.player?.subject ?? null;
-    if (!owner) throw new KrtuworksError('signed_out', 'No player is signed in.');
-    let answer = await this.attempt(path, call, false, owner);
-    await this.reportAccountEnd(answer, owner);
-    if (answer.status === 401 && REFRESHABLE.has(errorOf(answer).code)) {
-      answer = await this.attempt(path, call, true, owner);
-      await this.reportAccountEnd(answer, owner);
-    }
+    const owner = callOwner(this.identity, call.owner);
+    const answer = await callAsOwner(this.identity, owner, (token) => this.dispatch(path, call, token));
     if (this.identity.generation !== generation) throw contextChanged();
-    if (answer.status === 409 && errorOf(answer).code === 'account_merging') this.identity.noteMerging(true);
-    else if (answer.status >= 200 && answer.status < 300) this.identity.noteMerging(false);
+    if (answer.status === 409 && errorOf(answer).code === 'account_merging') this.identity.noteMerging(owner, true);
+    else if (answer.status >= 200 && answer.status < 300) this.identity.noteMerging(owner, false);
     if ((answer.status >= 300 || answer.status < 200) && !call.accept?.includes(answer.status)) throw errorOf(answer);
     return answer;
   }
 
-  /** A merged or deleted account named by a 401 is told to the identity, for the first answer and the one after the refresh alike. */
-  private async reportAccountEnd(answer: Answer, owner: string): Promise<void> {
-    if (answer.status !== 401) return;
-    const err = errorOf(answer);
-    if (err.code === 'account_merged') await this.identity.markMerged(owner, typeof err.details.mergedInto === 'string' ? err.details.mergedInto : null);
-    if (err.code === 'account_deleted') await this.identity.markDeleted(owner);
-  }
-
-  private async attempt(path: string, call: PlayerCall, forceRefresh: boolean, owner: string): Promise<Answer> {
-    let credentials: { accessToken: string; subject: string };
-    try {
-      credentials = await this.identity.credentials(forceRefresh);
-    } catch (err) {
-      // Raised before the call's own request: a queue must not read it as a refusal of its body.
-      if (err instanceof KrtuworksError) err.authLayer = true;
-      throw err;
-    }
-    const { accessToken: token, subject } = credentials;
-    if (subject !== owner) throw contextChanged();
+  private dispatch(path: string, call: PlayerCall, token: string): Promise<Answer> {
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, 'x-krtu-build': this.opts.build, ...call.headers };
     let body: BodyInit | undefined = call.body;
     if (call.json !== undefined) {

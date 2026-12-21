@@ -4,7 +4,10 @@ import { KrtuworksError, WAITING_BACKOFF_MS, isKrtuworksError } from './errors.j
 import type { EventPosition, WireEvent } from './events.js';
 import { uuidV4 } from './ids.js';
 import { withLock } from './locks.js';
+import { Refusals } from './refusals.js';
 import type { KrtuStore } from './store.js';
+import { clipText, wellFormed } from './text.js';
+import { eachOf } from './playerData.js';
 
 /** The fixed categories: the same menu in every app. */
 export const BUG_CATEGORIES = ['CRASH', 'GAMEPLAY', 'GRAPHICS', 'AUDIO', 'PERFORMANCE', 'CONTROLS', 'TEXT', 'OTHER'] as const;
@@ -114,10 +117,10 @@ export function reportBody(
   context: { reportId: string; opts: ResolvedOptions; level: string | null; fps: number | null; events: Record<string, unknown>[]; log: string },
 ): Record<string, unknown> {
   if (!(BUG_CATEGORIES as readonly string[]).includes(input.category)) throw refused(`category is one of ${BUG_CATEGORIES.join(', ')}`);
-  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  const description = typeof input.description === 'string' ? wellFormed(input.description).trim() : '';
   if (!description || description.length > MAX_DESCRIPTION) throw refused(`description is what the player wrote, 1-${MAX_DESCRIPTION} characters`);
   // The level the SDK saw is cut to fit; one the game names must fit.
-  const level = input.level ?? (context.level ? context.level.slice(0, 200) : null);
+  const level = input.level ?? (context.level ? clipText(context.level, 200) : null);
   if (level !== null && (typeof level !== 'string' || !level.trim() || level.length > 200)) throw refused('level is 1-200 characters');
   const fps = input.fps ?? context.fps;
   if (fps !== null && (typeof fps !== 'number' || !Number.isFinite(fps) || fps < 0 || fps > 1000)) throw refused('fps is a number from 0 to 1000');
@@ -180,6 +183,7 @@ export class BugReports {
   private lastFps: { owner: string; fps: number } | null = null;
   /** Reports that wait before their next try (in memory: a new launch tries them all again). */
   private readonly waitUntil = new Map<string, number>();
+  private readonly refusals = new Refusals(1);
   private readonly fixedListeners = new Set<(report: BugReportView) => void>();
 
   constructor(
@@ -211,7 +215,7 @@ export class BugReports {
 
   /** A line for the next report's log (the app's own, and the errors the SDK told). */
   log(message: string): void {
-    const line = `${new Date().toISOString()} ${String(message).slice(0, LOG_LINE)}`;
+    const line = `${new Date().toISOString()} ${clipText(String(message), LOG_LINE)}`;
     this.logLines.push({ owner: this.owner(), line });
     this.logChars += line.length + 1;
     while (this.logChars > LOG_CHARS && this.logLines.length) this.logChars -= this.logLines.shift()!.line.length + 1;
@@ -268,6 +272,7 @@ export class BugReports {
     const result: BugFlushResult = { sent: 0, dropped: [] };
     const subject = this.subject();
     if (!subject) return result;
+    let parked: string | null = null;
     const keys = await this.store.keys(this.prefix(subject));
     const queue = (await Promise.all(keys.map(async (k) => ({ key: k, w: await this.store.get<Waiting>(k) }))))
       .filter((e): e is { key: string; w: Waiting } => !!e.w)
@@ -300,6 +305,7 @@ export class BugReports {
         }
         await this.store.delete(key);
         this.waitUntil.delete(w.reportId);
+        this.refusals.served([w.reportId]);
         result.sent += 1;
       } catch (err) {
         const e = isKrtuworksError(err) ? err : new KrtuworksError('network_error', String(err));
@@ -308,19 +314,29 @@ export class BugReports {
           result.dropped.push({ reportId: w.reportId, code: e.code, screenshotOnly: false });
           continue;
         }
+        if (e.status === 500 && !e.authLayer) {
+          // An error of the server's own: this report goes after the others, and is given up only when the server keeps taking others.
+          if (this.refusals.refused([w.reportId]) === 'give_up') {
+            await this.store.delete(key);
+            result.dropped.push({ reportId: w.reportId, code: e.code, screenshotOnly: !!w.bugId });
+            continue;
+          }
+          this.waitUntil.set(w.reportId, now + RETRY_MS);
+          parked ??= e.code;
+          continue;
+        }
         // Anything else (no answer, a busy or closed server, a player in a merge, a ban, the module
         // off for now) keeps the report for later.
         if (e.code !== 'context_changed') this.waitUntil.set(w.reportId, now + (e.retryAfter !== null ? e.retryAfter * 1000 : e.waiting ? WAITING_BACKOFF_MS : RETRY_MS));
         return { ...result, stoppedBy: e.code };
       }
     }
-    return result;
+    return parked ? { ...result, stoppedBy: parked } : result;
   }
 
   /** The account of `owner` is gone: its waiting reports and screenshots are dropped. */
   async drop(owner: string): Promise<void> {
-    for (const key of await this.store.keys(this.prefix(owner))) await this.store.delete(key);
-    await this.store.delete(this.fixedKey(owner));
+    await eachOf([...(await this.store.keys(this.prefix(owner))), this.fixedKey(owner)], (key) => this.store.delete(key));
   }
 
   /** The player's reports in this app and environment, newest first; fixes not told yet are told. */

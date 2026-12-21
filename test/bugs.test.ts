@@ -157,7 +157,7 @@ test('a report refused for good is dropped, one that cannot go now waits (contro
   assert.equal(busy.bugs.stoppedBy, 'storage_not_ready');
   assert.equal(server.count('POST', '/v1/me/bug-reports'), 1);
   // The wait is in memory: the network coming back (a reset) sends it now.
-  (krtu as unknown as { bugs: { resetBackoff(): void } }).bugs.resetBackoff();
+  (krtu as unknown as { p: { bugs: { resetBackoff(): void } } }).p.bugs.resetBackoff();
   shot = { status: 409, json: { error: { code: 'screenshot_too_late', message: 'late' } } };
   const late = await krtu.flush();
   assert.equal(server.count('POST', '/v1/me/bug-reports'), 1, 'the report is in: only its screenshot was tried again');
@@ -428,4 +428,42 @@ test('two looks at the reports at once tell a fix once, in one tab and across tw
     await krtu.shutdown();
     if (other !== krtu) await other.shutdown();
   }
+});
+
+test('a report the server refuses with an error of its own does not block the ones behind it, and is given up only after the server kept taking others (control: a server that is down gives nothing up)', async () => {
+  const server = new FakeServer();
+  configRoute(server);
+  const reports = new Map<string, { id: string; body: any; shot: string | null }>();
+  bugRoutes(server, reports);
+  const take = server['routes'].get('POST /v1/me/bug-reports')!;
+  let down = false;
+  server.on('POST', '/v1/me/bug-reports', async (call) => {
+    if (down || call.json.description === 'poison') return { status: 500, json: { error: { code: 'internal_error', message: 'x' } } };
+    return take(call);
+  });
+  const krtu = await started(server);
+  await krtu.signInAsGuest(TERMS);
+  await krtu.ready();
+  const bugs = (krtu as unknown as { p: { bugs: { resetBackoff(): void } } }).p.bugs;
+  down = true;
+  await krtu.reportBug({ category: 'TEXT', description: 'poison' });
+  await krtu.reportBug({ category: 'TEXT', description: 'first' });
+  await krtu.reportBug({ category: 'TEXT', description: 'second' });
+  for (let i = 0; i < 8; i += 1) {
+    bugs.resetBackoff();
+    await krtu.flush();
+  }
+  assert.equal((await krtu.waiting()).bugReports, 3, 'a server that is down: nothing given up, however often');
+  down = false;
+  bugs.resetBackoff();
+  const behind = await krtu.flush();
+  assert.equal(behind.bugs.sent, 2, 'the two behind the refused one went');
+  assert.deepEqual([...reports.values()].map((r) => r.body.description).sort(), ['first', 'second']);
+  assert.equal((await krtu.waiting()).bugReports, 1, 'the refused one still waits');
+  assert.equal(behind.bugs.dropped.length, 0);
+  bugs.resetBackoff();
+  const last = await krtu.flush();
+  assert.deepEqual(last.bugs.dropped.map((d) => d.code), ['internal_error'], 'refused again after the server took others: given up');
+  assert.equal((await krtu.waiting()).bugReports, 0);
+  await krtu.shutdown();
 });

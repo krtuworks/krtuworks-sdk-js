@@ -53,6 +53,11 @@ export class Entitlements {
     return `krtu:${this.clientId}:entitlements:${subject}`;
   }
 
+  /** The account is gone: the list kept for it goes. */
+  async delete(owner: string): Promise<void> {
+    await this.store.delete(this.key(owner));
+  }
+
   /** Reads the current player's kept list. */
   async load(): Promise<void> {
     const subject = this.subject();

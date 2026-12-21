@@ -74,7 +74,7 @@ test("a config read leaves a refused session open to its wait: the server's Retr
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(server.count('POST', '/v1/sessions'), refused, 'the config read does not jump the wait');
 
-  const keeper = (krtu as unknown as { sessions: { ensure(force: boolean): void } }).sessions;
+  const keeper = (krtu as unknown as { p: { sessions: { ensure(force: boolean): void } } }).p.sessions;
   refuse = false;
   keeper.ensure(true);
   await new Promise((r) => setTimeout(r, 30));
@@ -110,7 +110,7 @@ test('a failed open waiting for its retry does not open once the module is off o
   await new Promise((r) => setTimeout(r, 30));
   const refused = server.count('POST', '/v1/sessions');
   assert.ok(refused >= 1, 'the open was tried and refused');
-  const keeper = (krtu as unknown as { sessions: { ensure(force: boolean): void } }).sessions;
+  const keeper = (krtu as unknown as { p: { sessions: { ensure(force: boolean): void } } }).p.sessions;
   refuse = false;
   const flip = async (nextModules: Record<string, boolean>, nextSwitches: unknown[]) => {
     modules = nextModules;
@@ -171,7 +171,7 @@ for (const scenario of ['module', 'build'] as const) {
       await new Promise((r) => setTimeout(r, 250));
       const ends = server.calls.filter((c) => c.path.endsWith('/end'));
       const beats = server.calls.filter((c) => c.path.endsWith('/heartbeat'));
-      const keeper = (krtu as unknown as { sessions: { session: unknown } }).sessions;
+      const keeper = (krtu as unknown as { p: { sessions: { session: unknown } } }).p.sessions;
       if (off) {
         assert.equal(ends.length, 1, 'the late session is ended on the server');
         assert.ok(ends[0]!.path.includes(`ses_${'l'.repeat(20)}`), 'the end names the late session');

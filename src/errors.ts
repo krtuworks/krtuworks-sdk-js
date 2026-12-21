@@ -1,13 +1,4 @@
-/** Refusals that lift on their own or by the player's choice: what is queued for them waits on the device. */
-const WAITING_CODES: ReadonlySet<string> = new Set([
-  'app_suspended',
-  'account_merged',
-  'account_merging',
-  'sanctioned',
-  'account_deletion_pending',
-  'switched_off',
-  'module_disabled',
-]);
+import { WAITING_CODES } from './contractData.js';
 
 /** How long a queue waits after a waiting refusal that names no time, in milliseconds. */
 export const WAITING_BACKOFF_MS = 15 * 60_000;

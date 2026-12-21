@@ -208,3 +208,101 @@ test('events made before any account go to the first player', async () => {
   assert.equal(await events.size('anon'), 0);
   assert.equal(await events.size(identity.player!.subject), 2);
 });
+
+function poisonRoute(server: FakeServer, sent: Array<{ name?: string }>, down: { on: boolean }) {
+  server.on('POST', '/v1/events', (call) => {
+    const body = JSON.parse(new TextDecoder().decode(call.raw));
+    if (down.on || body.events.some((e: { data?: { name?: string } }) => e.data?.name === 'poison')) return { status: 500, json: { error: { code: 'internal_error', message: 'x' } } };
+    sent.push(...body.events.map((e: { data?: { name?: string } }) => e.data ?? {}));
+    return { json: { batchId: body.batchId, accepted: body.events.map((e: { id: string }) => e.id), duplicate: [], rejected: [], retry: [], telemetry: true } };
+  });
+}
+
+async function flushUntilEmpty(events: EventQueue, owner: string, rounds = 80): Promise<number> {
+  let used = 0;
+  for (; used < rounds && (await events.size(owner)) > 0; used += 1) {
+    events.resetBackoff();
+    await events.flush();
+  }
+  return used;
+}
+
+test('events: one event the server always refuses with a 500 does not block the ones behind it, and is given up after the server answered others', async () => {
+  const server = new FakeServer();
+  const { events, identity } = await signedIn(server);
+  const owner = identity.player!.subject;
+  const sent: Array<{ name?: string }> = [];
+  poisonRoute(server, sent, { on: false });
+  for (let i = 0; i < 40; i += 1) events.add({ type: 'button', data: { name: i === 17 ? 'poison' : `b${i}` } });
+  await flushUntilEmpty(events, owner, 30);
+  const names = () => sent.map((e) => e.name).filter((n) => n?.startsWith('b'));
+  assert.equal(names().length, 39, 'every other event arrived, behind the one that is refused');
+  assert.equal(await events.size(owner), 1, 'the refused event alone waits: nothing proves yet that the server is up');
+  events.add({ type: 'button', data: { name: 'bLater' } });
+  assert.ok((await flushUntilEmpty(events, owner)) < 80, 'with a new event the queue empties');
+  assert.ok(names().includes('bLater'), 'the event made behind the refused one arrived');
+  assert.ok(!sent.some((e) => e.name === 'poison'));
+  assert.ok(sent.some((e) => (e as { fingerprint?: string }).fingerprint === 'sdk.events_dropped'), 'the loss is said');
+});
+
+test('events: a server that is down for a long time costs no event (control: when it is back everything goes)', async () => {
+  const server = new FakeServer();
+  const { events, identity } = await signedIn(server);
+  const owner = identity.player!.subject;
+  const sent: Array<{ name?: string }> = [];
+  const down = { on: true };
+  poisonRoute(server, sent, down);
+  for (let i = 0; i < 12; i += 1) events.add({ type: 'button', data: { name: `b${i}` } });
+  for (let i = 0; i < 40; i += 1) {
+    events.resetBackoff();
+    await events.flush();
+  }
+  assert.equal(await events.size(owner), 12, 'nothing was given up while the server answered nothing but errors');
+  down.on = false;
+  await flushUntilEmpty(events, owner);
+  assert.equal(sent.filter((e) => e.name?.startsWith('b')).length, 12);
+});
+
+test('a progress op the server refuses with an error of its own goes behind the others and is kept, held for a growing pause, across a restart; it is never given up (control: the others go through, a server that is down loses nothing)', async () => {
+  const server = new FakeServer();
+  const { progress, store, ...rest } = await signedIn(server);
+  const OWNER = 'pw_guest_aaaaaaaaaaaa';
+  await progress.learnKinds([
+    { key: 'a', kind: 'SUM' },
+    { key: 'poison', kind: 'SUM' },
+    { key: 'b', kind: 'SUM' },
+  ]);
+  let down = true;
+  const applied: string[] = [];
+  server.on('POST', '/v1/me/progress', async (call) => {
+    if (down || call.json.ops.some((o: { key: string }) => o.key === 'poison')) return { status: 500, json: { error: { code: 'internal_error', message: 'x' } } };
+    for (const o of call.json.ops) applied.push(o.key);
+    return { json: { results: call.json.ops.map((o: { opId: string }) => ({ opId: o.opId, status: 'applied', value: 1 })) } };
+  });
+  for (const key of ['a', 'poison', 'b']) await progress.report('add', key, 1);
+  for (let i = 0; i < 12; i += 1) {
+    progress.resetBackoff();
+    await progress.flush();
+  }
+  assert.deepEqual(applied, []);
+  assert.equal(progress.refusals.length, 0);
+  assert.equal(await progress.waiting(OWNER), 3, 'a server that is down: nothing lost, however often');
+  down = false;
+  for (let i = 0; i < 30; i += 1) {
+    progress.resetBackoff();
+    await progress.flush();
+  }
+  assert.deepEqual([...applied].sort(), ['a', 'b'], 'the two that were not refused went');
+  assert.equal(progress.refusals.length, 0, 'the refused one is not given up');
+  assert.equal(await progress.waiting(OWNER), 1, 'it stays');
+  // A restart: a new queue on the same store tries it again at once, and it stays when refused again.
+  const again = new ProgressQueue({ ...(progress as unknown as { ctx: ConstructorParameters<typeof ProgressQueue>[0] }).ctx });
+  await again.learnKinds([{ key: 'poison', kind: 'SUM' }]);
+  const before = server.count('POST', '/v1/me/progress');
+  await again.flush();
+  assert.ok(server.count('POST', '/v1/me/progress') > before, 'tried again after the restart');
+  assert.equal(await again.waiting(OWNER), 1);
+  assert.equal(again.refusals.length, 0);
+  void store;
+  void rest;
+});

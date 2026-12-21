@@ -127,6 +127,21 @@ export class SessionKeeper {
     }
   }
 
+  /** The session in force, or one opened now when the app wants sessions and the module is on. */
+  async currentOrOpen(moduleOn: boolean): Promise<SessionInfo | null> {
+    return this.session ?? (this.opts.sessions && moduleOn ? await this.open() : null);
+  }
+
+  /** The sessions switch as the config has it now, with no new build: on opens the player's session, off ends it. */
+  followSwitch(stopped: boolean): void {
+    if (!this.opts.sessions || stopped) return;
+    const on = this.allowed();
+    // A failed open is tried again when its wait is over.
+    if (on && this.subject() && !this.session && !this.retrying) void this.start();
+    // Off ends the session, and also an open still on its way and a retry waiting: nothing opens or beats after it.
+    else if (!on) void this.end();
+  }
+
   /** A failed open waits for its time to be tried again. */
   get retrying(): boolean {
     return this.retryTimer !== null;

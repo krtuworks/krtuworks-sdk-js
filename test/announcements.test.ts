@@ -1308,3 +1308,34 @@ test('the ready-made window marks a page seen only once the host drew it: a host
   assert.equal(never.seen, 0);
   assert.equal((await run(true)).seen, 1);
 });
+
+test('an event the server refuses with an error of its own does not block the ones behind it, and is given up only after the server kept taking others (control: a server that is down gives nothing up)', async () => {
+  const { server, fake, krtu } = await setup();
+  const popup = await krtu.announcements.popup();
+  const take = server['routes'].get('POST /v1/me/announcements/events')!;
+  let down = true;
+  server.offline.add('/v1/me/announcements/events');
+  const screen = krtu.announcements.openWindow(popup.pages);
+  screen.show(ID(1));
+  screen.show(ID(2));
+  screen.close();
+  await tick();
+  await krtu.flush();
+  server.offline.delete('/v1/me/announcements/events');
+  const total = await krtu.announcements.waiting();
+  const poisonIds = new Set([ID(1)]);
+  server.on('POST', '/v1/me/announcements/events', async (call) => {
+    if (down || call.json.events.some((e: { id: string }) => poisonIds.has(e.id))) return { status: 500, json: { error: { code: 'internal_error', message: 'x' } } };
+    return take(call);
+  });
+  for (let i = 0; i < 14; i += 1) await krtu.flush();
+  assert.equal(await krtu.announcements.waiting(), total, 'a server that is down: nothing given up, however often');
+  down = false;
+  for (let i = 0; i < 20; i += 1) await krtu.flush();
+  // A refused event is given up when the server takes another one first and then refuses it again: here is another one.
+  await krtu.announcements.markSeen(ID(2), 'inbox');
+  for (let i = 0; i < 3; i += 1) await krtu.flush();
+  assert.ok(fake.events().length > 0 && fake.events().every((e) => e.id !== ID(1)), 'the events of the other announcement went');
+  assert.equal(await krtu.announcements.waiting(), 0, 'the refused ones were given up once the server kept taking others');
+  await krtu.shutdown();
+});

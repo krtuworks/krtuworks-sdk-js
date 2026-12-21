@@ -188,7 +188,7 @@ test("a merged account's waiting queue moves only when the server confirms the m
   assert.equal(sent.length, 0, 'not confirmed: the queue waits for its own account');
   assert.deepEqual(settled, []);
   confirmed = true;
-  await (krtu as unknown as { settle(): Promise<void> }).settle();
+  await (krtu as unknown as { p: { arrival: { settle(): Promise<void> } } }).p.arrival.settle();
   assert.deepEqual(settled, ['pw_source_aaaaaaaaaa']);
   assert.deepEqual(sent.map((e) => e.data.name), ['old'], 'confirmed: the waiting event went with this token');
   await krtu.shutdown();
@@ -532,13 +532,13 @@ test("a sign-out started for one sign-in leaves a sign-in made while the queue w
       while (server.count('POST', '/v1/events') === 0) await new Promise((r) => setTimeout(r, 5));
       if (order === 'other') await signIn(B);
       if (order === 'same') await signIn(A);
-      if (order === 'refresh') await (krtu as unknown as { identity: { accessToken(force: boolean): Promise<string> } }).identity.accessToken(true);
+      if (order === 'refresh') await (krtu as unknown as { p: { identity: { accessToken(force: boolean): Promise<string> } } }).p.identity.accessToken(true);
       release();
       await out;
     }
     const expected = order === 'other' || order === 'after' ? B : order === 'same' ? A : undefined;
     assert.equal(krtu.player?.subject, expected, `${order}: who is signed in`);
-    assert.equal(revoked.length, 1, `${order}: one revocation`);
+    assert.equal(revoked.length, order === 'same' ? 0 : 1, `${order}: a newer sign-in of the same player lives on the grant the old token belongs to, so nothing is revoked`);
     if (order === 'other' || order === 'same') assert.notEqual(revoked[0], newRefresh, `${order}: the new sign-in's token is not revoked`);
     await krtu.shutdown();
   }
@@ -584,7 +584,7 @@ test("a sign-out's late steps leave a sign-in made meanwhile alone: the notice i
       server.on('POST', '/oidc/token', () => ({ json: tokenAnswer(sub, { nonce: q.get('nonce') }) }));
       await krtu.completeSignIn(`https://play.example/callback?code=c&state=${q.get('state')}`);
     };
-    const session = () => (krtu as unknown as { sessions: { session: unknown } }).sessions.session;
+    const session = () => (krtu as unknown as { p: { sessions: { session: unknown } } }).p.sessions.session;
     const out = krtu.signOut();
     if (order === 'other') {
       while (server.count('POST', '/oidc/token/revocation') === 0) await new Promise((r) => setTimeout(r, 5));

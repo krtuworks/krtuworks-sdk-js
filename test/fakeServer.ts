@@ -139,12 +139,14 @@ export function guestRoutes(server: FakeServer, sub = 'pw_guest_aaaaaaaaaaaa'): 
     if (grant === 'urn:krtuworks:params:oauth:grant-type:device-key') {
       const { payload, ok } = verifyProof(call.form!.get('assertion')!);
       if (!ok) return { status: 400, json: { error: 'invalid_grant', error_description: 'The device key proof was refused: signature.' } };
+      let created = false;
       if (!known.has(payload.key_thumbprint)) {
         if (!call.form!.get('birth_date')) return { status: 400, json: { error: 'invalid_birth_date', error_description: 'Enter a valid date of birth.' } };
         if (call.form!.get('accepted_terms') !== 'TERMS:v1 PRIVACY:v2') return { status: 400, json: { error: 'terms_required', error_description: 'Accept the current terms: TERMS:v2 PRIVACY:v1.' } };
         known.add(payload.key_thumbprint);
+        created = true;
       }
-      return { json: tokenAnswer(sub) };
+      return { json: { ...tokenAnswer(sub), created } };
     }
     if (grant === 'refresh_token') return { json: tokenAnswer(sub) };
     return { status: 400, json: { error: 'unsupported_grant_type' } };

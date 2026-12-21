@@ -10,6 +10,13 @@ export interface Switch {
   message: string;
 }
 
+export interface Gate {
+  maintenance: { enabled: boolean; message: string | null } | null;
+  /** The owner's minimum version is newer than this build: the player must update from the store. */
+  updateRequired: boolean;
+  switchedOff: Switch | null;
+}
+
 export interface RemoteConfigValue {
   appId: string;
   environment: string;
@@ -117,4 +124,15 @@ export function olderThan(build: string, minVersion: string): boolean {
     if (d !== 0) return d < 0;
   }
   return false;
+}
+
+/** The owner's gates for this build: maintenance, a newer minimum version, a switch. */
+export function gateOf(config: RemoteConfig, build: string): Gate {
+  const value = config.value?.config;
+  const maintenance = value?.maintenance ?? null;
+  return {
+    maintenance: maintenance ? { enabled: maintenance.enabled === true, message: maintenance.message ?? null } : null,
+    updateRequired: typeof value?.minVersion === 'string' ? olderThan(build, value.minVersion) : false,
+    switchedOff: config.switchForBuild(),
+  };
 }

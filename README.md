@@ -7,11 +7,11 @@ npm install @krtuworks/sdk
 ```
 
 ```ts
-import { Krtuworks } from '@krtuworks/sdk';
+import { Krtuworks, CURRENT_TERMS } from '@krtuworks/sdk';
 import config from './krtuworks-config.json';
 
 const krtu = await Krtuworks.initialize({ config, environment: 'TEST', platform: 'WEB', build: '1.0.0', redirectUri: 'https://example.com/signed-in' });
-await krtu.signInAsGuest({ birthDate: '2000-01-31' });
+await krtu.signInAsGuest({ birthDate: '2000-01-31', acceptedTerms: CURRENT_TERMS });
 krtu.track('screen_view', { screen: 'menu' });
 ```
 
@@ -27,6 +27,18 @@ import { createUi } from '@krtuworks/sdk/ui';
 const ui = createUi(krtu);
 await ui.ensurePlayer();
 const action = await ui.showAnnouncements(); // at the main menu: the launch window, if there is one
+```
+
+A game with its own server proves who plays with the narrow token, and checks it there:
+
+```ts
+// in the game
+const answer = await krtu.studioServer.request('https://game.example/api/join', { method: 'POST', json: { room: 'a1' } });
+
+// on the studio's server (Node)
+import { verifyPlayerToken, createServerPlayers } from '@krtuworks/sdk/server';
+const player = await verifyPlayerToken(bearer, { audience: 'https://game.example', slug: 'my-game', environment: 'LIVE' });
+const standing = await createServerPlayers({ slug: 'my-game' }).standing(player.subject, player.grantId);
 ```
 
 Your app's `krtuworks-config.json` comes from the app's Credentials page in the [partner console](https://partner.krtuworks.com).

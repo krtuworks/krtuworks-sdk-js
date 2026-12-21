@@ -1,3 +1,4 @@
+import type { Api } from './api.js';
 import { KrtuworksError } from './errors.js';
 
 /**
@@ -15,4 +16,11 @@ export function avatarReportBody(subject: string, reason: string, note?: string 
   const trimmed = typeof note === 'string' ? note.trim() : '';
   if (trimmed.length > AVATAR_REPORT_NOTE_MAX) throw new KrtuworksError('invalid_request', `A note is at most ${AVATAR_REPORT_NOTE_MAX} characters.`, 400);
   return { path: `/v1/players/${encodeURIComponent(subject)}/avatar-report`, json: { reason: reason as AvatarReportReason, ...(trimmed ? { note: trimmed } : {}) } };
+}
+
+/** Reports another player's profile picture; the answer says whether this player reported that picture before. */
+export async function reportAvatar(api: Api, subject: string, reason: AvatarReportReason, note?: string): Promise<{ already: boolean }> {
+  const { path, json } = avatarReportBody(subject, reason, note);
+  const answer = await api.player(path, { method: 'POST', json });
+  return { already: (answer.json as { already?: unknown } | null)?.already === true };
 }

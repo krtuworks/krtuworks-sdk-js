@@ -1,8 +1,11 @@
+import { FAMILY_MODULE, type Module } from './contractData.js';
 import { sampleInterval } from './positions.js';
 import type { KrtuStore } from './store.js';
+import { clipText } from './text.js';
 
 export type Environment = 'TEST' | 'LIVE';
-export type Platform = 'STEAM' | 'EPIC' | 'XBOX' | 'PLAYSTATION' | 'NINTENDO' | 'IOS' | 'ANDROID' | 'WEB' | 'WINDOWS' | 'MACOS' | 'LINUX';
+/** A platform's name; the ones the SDK ships are registered in `platforms.ts`, a studio's own comes with its `registerPlatform` call. */
+export type Platform = 'STEAM' | 'EPIC' | 'XBOX' | 'PLAYSTATION' | 'NINTENDO' | 'IOS' | 'ANDROID' | 'WEB' | 'WINDOWS' | 'MACOS' | 'LINUX' | (string & {});
 export type AppType = 'GAME' | 'MOBILE_APP' | 'WEB_APP' | 'DESKTOP_APP';
 
 /**
@@ -19,9 +22,6 @@ export interface KrtuworksAppConfig {
   environments: Partial<Record<Environment, { clientId?: string; webClientId?: string }>>;
 }
 
-/** The modules only a game has: levels (progression) and deaths (combat). */
-export const GAME_MODULES: readonly Module[] = ['progression', 'combat', 'positions'];
-
 export interface DeviceInfo {
   os?: string;
   osVersion?: string;
@@ -34,12 +34,7 @@ export interface DeviceInfo {
 
 function deviceText(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
-  let text = value.trim();
-  if (text.length > max) {
-    // Never cut a surrogate pair in half.
-    const code = text.charCodeAt(max - 1);
-    text = text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max).trim();
-  }
+  const text = clipText(value.trim(), max).trim();
   return text || undefined;
 }
 
@@ -76,6 +71,11 @@ export interface KrtuworksOptions {
   /** Where tokens, the device key and queued data are kept. Default: IndexedDB; without IndexedDB (Node, React Native) it is required (`store_required`). */
   store?: KrtuStore;
   fetch?: typeof fetch;
+  /**
+   * Makes a fresh licence ticket from the running platform's services for `identity` (Steam: `GetAuthTicketForWebApi`), as hex or bytes.
+   * `studioServer.licenceProof()` asks it; without it that call answers `licence_proof_unavailable`.
+   */
+  licenceTicket?: (identity: string) => Promise<string | Uint8Array>;
   device?: DeviceInfo;
   /** The player's language tag (`tr`, `pt-BR`); achievement names come in it when the app has them. */
   locale?: string;
@@ -108,35 +108,9 @@ export const DEV_RESOURCE = 'https://dev.krtuworks.com';
 export const ISSUER = 'https://id.krtuworks.com/oidc';
 export const PLAYER_SCOPE = 'openid offline_access profile app:player';
 export const GUEST_SCOPE = 'openid offline_access app:player';
-/** The legal documents a new guest accepts, as this SDK version knows them; a newer set answers terms_required with the list. */
-export const CURRENT_TERMS = 'TERMS:v1 PRIVACY:v2';
+export { CURRENT_TERMS, FAMILY_MODULE, GAME_MODULES, MODULES, type Module } from './contractData.js';
 
-/** The SDK modules the owner switches per app (`config.modules`); a module that is off makes nothing. */
-export const MODULES = [
-  'sessions', 'progression', 'combat', 'economy', 'items', 'ui', 'performance', 'settings', 'errors',
-  'bugReports', 'achievements', 'stats', 'cloudSave', 'remoteConfig', 'abTests', 'customEvents', 'leaderboards', 'presence', 'positions',
-  'crashReports', 'purchases', 'announcements',
-] as const;
-export type Module = (typeof MODULES)[number];
-
-/** Which module a ready-made event family belongs to; any other type is the app's own (customEvents). */
-export const FAMILY_MODULE: Readonly<Record<string, Module>> = {
-  screen_view: 'ui',
-  button: 'ui',
-  tutorial: 'ui',
-  progression: 'progression',
-  death: 'combat',
-  damage: 'combat',
-  position_sample: 'positions',
-  economy: 'economy',
-  balance: 'economy',
-  item: 'items',
-  interaction: 'items',
-  performance: 'performance',
-  settings: 'settings',
-  error: 'errors',
-};
-
+/** Which module an event type belongs to: a ready-made family's own, else the app's own types' (customEvents). */
 export function moduleOfEventType(type: string): Module {
   return Object.prototype.hasOwnProperty.call(FAMILY_MODULE, type) ? FAMILY_MODULE[type]! : 'customEvents';
 }

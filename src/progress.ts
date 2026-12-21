@@ -3,6 +3,7 @@ import type { ResolvedOptions } from './config.js';
 import { KrtuworksError, WAITING_BACKOFF_MS, isKrtuworksError } from './errors.js';
 import { base64, uuidV7 } from './ids.js';
 import { withLock } from './locks.js';
+import { Refusals } from './refusals.js';
 import type { KrtuStore } from './store.js';
 
 export type StatKind = 'SUM' | 'MAX' | 'MIN' | 'LATEST';
@@ -145,6 +146,7 @@ export class ProgressQueue {
   private notBefore = 0;
   private backoffMs = 0;
   readonly refusals: ProgressRefusal[] = [];
+  private readonly isolation = new Refusals(MAX_OPS, true);
 
   constructor(private readonly ctx: ProgressContext) {}
 
@@ -346,6 +348,8 @@ export class ProgressQueue {
     if (!owner) return { ...out, stoppedBy: 'signed_out' };
     if (Date.now() < this.notBefore) return { ...out, stoppedBy: 'waiting' };
     await this.loadKinds();
+    let refusedNow: string | null = null;
+    const parked = new Set<string>();
     for (let round = 0; round < 50; round += 1) {
       const ops = await withLock(this.key(owner), async () => {
         const state = await this.load(owner);
@@ -354,19 +358,37 @@ export class ProgressQueue {
         return frozen;
       });
       if (!ops.length) return out;
+      const left = ops.filter((op) => !parked.has(op.opId) && !this.isolation.held(op.opId));
+      if (!left.length) {
+        // Only what the server refused alone is left, held for a pause: it waits for a later flush.
+        out.stoppedBy = refusedNow ?? 'waiting';
+        return out;
+      }
+      const sent = this.choose(left);
       let answer;
       try {
         answer = await this.ctx.api.player('/v1/me/progress', {
           method: 'POST',
-          json: { platform: this.ctx.opts.platform, build: this.ctx.opts.build, ops },
+          json: { platform: this.ctx.opts.platform, build: this.ctx.opts.build, ops: sent },
           owner,
         });
       } catch (err) {
         if (!isKrtuworksError(err)) throw err;
+        if (err.status === 500 && !err.authLayer) {
+          // An error of the server's own: send fewer at once, send what it refused alone last, give that up only when it keeps taking the others.
+          const verdict = this.isolation.refused(sent.map((op) => op.opId));
+          if (verdict === 'split') continue;
+          if (verdict === 'park') {
+            refusedNow = err.code;
+            parked.add(sent[0]!.opId);
+            continue;
+          }
+        }
         this.backoff(err);
         out.stoppedBy = err.code;
         return out;
       }
+      this.isolation.served(sent.map((op) => op.opId));
       this.backoffMs = 0;
       const results = (answer.json?.results as Array<{ opId: string; status: string; code?: string; value?: number }>) ?? [];
       const settled = await withLock(this.key(owner), async () => {
@@ -408,6 +430,13 @@ export class ProgressQueue {
     return out;
   }
 
+  /** The ops to send now: what the server refused alone goes after the rest of its stat, and no more than it takes at once. */
+  private choose(ops: FrozenOp[]): FrozenOp[] {
+    const late = new Set(ops.filter((op) => this.isolation.suspected(op.opId)).map((op) => `${op.type}:${op.key}`));
+    const ordered = [...ops.filter((op) => !late.has(`${op.type}:${op.key}`)), ...ops.filter((op) => late.has(`${op.type}:${op.key}`))];
+    return ordered.slice(0, this.isolation.limit);
+  }
+
   /** The account of `owner` is gone: what waits for it is dropped. */
   async drop(owner: string): Promise<void> {
     await withLock(this.key(owner), () => this.ctx.store.delete(this.key(owner)));
@@ -419,7 +448,38 @@ export class ProgressQueue {
   }
 
   resetBackoff(): void {
+    this.isolation.release();
     this.notBefore = 0;
     this.backoffMs = 0;
   }
+}
+
+export interface ProgressView {
+  locale: string | null;
+  stats: Array<{
+    key: string; name: string; description: string | null; kind: StatKind; valueType: string; value: number | null; updatedAt: string | null;
+    /** The stat on each platform (a Steam stat's API name); the native SDKs mirror it there. */
+    platformIds: Record<string, string>;
+  }>;
+  achievements: Array<{
+    key: string;
+    id: string;
+    name: string | null;
+    description: string | null;
+    hidden: boolean;
+    retired: boolean;
+    unlocked: boolean;
+    unlockedAt: string | null;
+    platformIds: Record<string, string>;
+    iconUrl: string | null;
+    lockedIconUrl: string | null;
+  }>;
+}
+
+/** The app's stats and achievements with the player's values (names in the SDK's locale where the app has them). */
+export async function readProgress(api: Api, queue: Pick<ProgressQueue, 'learnKinds'>, locale: string | null): Promise<ProgressView> {
+  const answer = await api.player('/v1/me/progress', { query: { locale } });
+  const view = answer.json as unknown as ProgressView;
+  await queue.learnKinds(view.stats ?? []);
+  return view;
 }

@@ -1,3 +1,4 @@
+import { storedEvents } from './eventStorage.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Api } from '../src/api.js';
@@ -50,7 +51,7 @@ async function rig(server: FakeServer, store: KrtuStore = memoryStore(), setting
     store,
     events: new EventQueue({ opts, store, clock, api, subject }),
     progress: new ProgressQueue({ opts, store, api, subject }),
-    files: new Files(opts, api, store, subject, () => identity.generation, () => undefined, settingsWriteMs),
+    files: new Files(opts, api, store, subject, () => identity.generation, () => false, () => undefined, settingsWriteMs),
     bugs: new BugReports(opts, store, api, () => subject() ?? 'anon', subject),
   };
 }
@@ -630,11 +631,11 @@ test('a merge in progress is told once, and once when calls go through again (co
     krtu.track('screen_view', { screen: 'a' });
     await krtu.flush();
     krtu.track('screen_view', { screen: 'b' });
-    (krtu as unknown as { events: EventQueue }).events.resetBackoff();
+    (krtu as unknown as { p: { events: EventQueue } }).p.events.resetBackoff();
     await krtu.flush();
     assert.deepEqual(states, merging ? ['started'] : []);
     phase = 'ok';
-    (krtu as unknown as { events: EventQueue }).events.resetBackoff();
+    (krtu as unknown as { p: { events: EventQueue } }).p.events.resetBackoff();
     await krtu.flush();
     assert.deepEqual(states, merging ? ['started', 'ended'] : []);
     await krtu.shutdown();
@@ -664,7 +665,7 @@ test('events a refused store write took are kept in memory and written next time
     broken = false;
     await events.persist();
     assert.equal(await events.size(A), 2);
-    assert.equal(((await inner.get<{ pending: unknown[] }>(EVENTS))?.pending ?? []).length, 2);
+    assert.equal((await storedEvents(inner, EVENTS)).length, 2);
   }
 });
 
@@ -822,4 +823,18 @@ test('a pending deletion and a deleted account have their own screens that do no
   assert.match(pending.message, /cancel the deletion or download your data/);
   assert.equal(errorScreen(new KrtuworksError('account_deleted', 'x', 401), {}, 'en').retry, false);
   assert.equal(errorScreen(new KrtuworksError('guest_capacity', 'x', 503), {}, 'en').retry, true);
+});
+
+test('a sign-in record without a start time is swept (control: a fresh one stays) and cannot finish a sign-in', async () => {
+  const server = new FakeServer();
+  const { identity, store } = await rig(server);
+  const base = { verifier: 'v', nonce: 'n', redirectUri: 'https://play.example/callback', epoch: 0 };
+  await store.set('krtu:buried.test.web:signin:nostart', base);
+  await store.set('krtu:buried.test.web:signin:fresh', { ...base, startedAt: Date.now() - 60_000 });
+  await identity.beginSignIn();
+  const left = await store.keys('krtu:buried.test.web:signin:');
+  assert.ok(!left.includes('krtu:buried.test.web:signin:nostart'));
+  assert.ok(left.includes('krtu:buried.test.web:signin:fresh'));
+  await store.set('krtu:buried.test.web:signin:again', base);
+  await assert.rejects(identity.completeSignIn('https://play.example/callback?code=c&state=again'), (e: unknown) => isKrtuworksError(e, 'invalid_callback'));
 });

@@ -1,9 +1,12 @@
 import type { Player } from '../identity.js';
-import { ACCOUNT_URL, type KrtuworksUi, type SaveCard, type UiAnswer, type UiDialog, type UiHost, type UiMemory, type UiScreen } from './core.js';
-import { daysInMonth } from './format.js';
-import { textFor, textSegments, type UiTextKey, type UiTexts } from './texts.js';
+import { ACCOUNT_URL, type KrtuworksUi, type UiAnswer, type UiDialog, type UiHost, type UiMemory, type UiScreen } from './core.js';
+import { el } from './elements.js';
+import { drawScreen } from './screens.js';
+import { textFor, type UiTextKey, type UiTexts } from './texts.js';
 import { THEME_CSS, UNIT_CSS, c, dress, u, type UiTheme } from './units.js';
-import { ANNOUNCEMENT_CSS, announcementInbox, announcementWindow } from './announcementsDom.js';
+import { ANNOUNCEMENT_CSS } from './announcements/css.js';
+import { announcementInbox } from './announcements/inbox.js';
+import { announcementWindow } from './announcements/window.js';
 
 export { DECK_MIN_TEXT_PX, UI_MIN_UNIT_PX, UI_UNIT_PX, scaleUnit, type UiTheme } from './units.js';
 
@@ -72,14 +75,6 @@ button:disabled { opacity: .45; cursor: default; }
 ${ANNOUNCEMENT_CSS}
 `;
 
-type Make = <K extends keyof HTMLElementTagNameMap>(tag: K, props?: Partial<HTMLElementTagNameMap[K]> & { className?: string }, ...children: Array<Node | string | null>) => HTMLElementTagNameMap[K];
-
-const el: Make = (tag, props = {}, ...children) => {
-  const node = Object.assign(document.createElement(tag), props);
-  for (const child of children) if (child !== null) node.append(child);
-  return node;
-};
-
 /** A shadow root on `document.body` holding one screen at a time, styled by `UI_CSS`. */
 function layer(options: { scale?: number; theme?: UiTheme }): { root: ShadowRoot; remove(): void } {
   const host = document.createElement('krtuworks-layer');
@@ -90,116 +85,64 @@ function layer(options: { scale?: number; theme?: UiTheme }): { root: ShadowRoot
   return { root, remove: () => host.remove() };
 }
 
-function sentence(texts: UiTexts, key: UiTextKey, links: Record<string, { href: string; text: string }>): Node[] {
-  return textSegments(texts, key).map((part) =>
-    typeof part === 'string' ? document.createTextNode(part) : links[part.mark] ? el('a', { href: links[part.mark].href, target: '_blank', rel: 'noopener', textContent: links[part.mark].text }) : document.createTextNode(`{${part.mark}}`),
-  );
+type LookOptions = { scale?: number; theme?: UiTheme };
+
+/** The prompts that sit in a corner: a question with a "later" and one other button; it goes by itself as "later" after 20 seconds. */
+function cornerPrompt<Yes extends string>(
+  options: LookOptions,
+  texts: UiTexts,
+  keys: { title: UiTextKey; body: UiTextKey; later: UiTextKey; yes: UiTextKey },
+  yes: Yes,
+): { readonly answer: Promise<Yes | 'later'>; close(): void } {
+  const { root, remove } = layer(options);
+  const t = (key: UiTextKey) => textFor(texts, key);
+  let settle: (a: Yes | 'later') => void = () => undefined;
+  const answer = new Promise<Yes | 'later'>((resolve) => (settle = resolve));
+  const later = el('button', { type: 'button', className: 'ghost', textContent: t(keys.later) });
+  const accept = el('button', { type: 'button', textContent: t(keys.yes) });
+  later.addEventListener('click', () => settle('later'));
+  accept.addEventListener('click', () => settle(yes));
+  const timer = setTimeout(() => settle('later'), 20_000);
+  root.append(el('div', { className: 'kw toast', role: 'status' }, el('p', {}, el('strong', { textContent: t(keys.title) }), t(keys.body)), el('div', { className: 'actions' }, later, accept)));
+  void answer.then(() => {
+    clearTimeout(timer);
+    remove();
+  });
+  return { answer, close: () => settle('later') };
 }
 
-function saveCard(card: SaveCard, texts: UiTexts): HTMLButtonElement {
-  const name = el('div', { className: 'save-name', textContent: card.label }, card.newer ? el('span', { className: 'tag', textContent: textFor(texts, 'conflict.newer') }) : null);
-  const lines = [...(card.summary?.title ? [card.summary.title] : []), ...(card.summary?.lines ?? []), card.when, card.size].filter(Boolean);
-  const meta = el('div', { className: 'meta' });
-  lines.forEach((line, i) => meta.append(...(i ? [el('br'), line] : [line])));
-  return el('button', { className: 'save', type: 'button' }, card.summary?.image ? el('img', { src: card.summary.image, alt: '' }) : null, name, meta);
-}
-
-function draw(screen: UiScreen, texts: UiTexts, answer: (a: UiAnswer) => void): HTMLElement {
-  const t = (key: UiTextKey, vars?: Record<string, string>) => textFor(texts, key, vars);
-  const legal = (termsUrl: string, privacyUrl: string) => ({ terms: { href: termsUrl, text: t('age.termsLink') }, privacy: { href: privacyUrl, text: t('age.privacyLink') } });
-  const card = (wide = false) => el('div', { className: wide ? 'card wide' : 'card' });
-  switch (screen.kind) {
-    case 'age': {
-      const box = card();
-      const day = el('select', { name: 'day' }, el('option', { value: '', textContent: '' }));
-      for (let d = 1; d <= 31; d += 1) day.append(el('option', { value: String(d), textContent: String(d) }));
-      const month = el('select', { name: 'month' }, el('option', { value: '', textContent: '' }));
-      for (let m = 1; m <= 12; m += 1) month.append(el('option', { value: String(m), textContent: t(`month.${m}` as UiTextKey) }));
-      const year = el('select', { name: 'year' }, el('option', { value: '', textContent: '' }));
-      for (const y of screen.years) year.append(el('option', { value: String(y), textContent: String(y) }));
-      const trimDays = () => {
-        const max = year.value && month.value ? daysInMonth(Number(year.value), Number(month.value)) : 31;
-        for (const option of Array.from(day.options)) option.disabled = Number(option.value) > max;
-        if (Number(day.value) > max) day.value = '';
-      };
-      year.addEventListener('change', trimDays);
-      month.addEventListener('change', trimDays);
-      const field = (key: UiTextKey, select: HTMLSelectElement) => el('label', {}, el('span', { className: 'field-name', textContent: t(key) }), select);
-      const fields = { d: field('age.day', day), m: field('age.month', month), y: field('age.year', year) };
-      const row = el('div', { className: 'row' }, ...screen.order.split('').map((k) => fields[k as 'd' | 'm' | 'y']));
-      const accept = el('input', { type: 'checkbox' });
-      const check = el('label', { className: 'check' }, accept, el('span', {}, ...sentence(texts, 'age.accept', legal(screen.termsUrl, screen.privacyUrl))));
-      const problem = screen.problem ? el('div', { className: 'problem', role: 'alert', textContent: t(screen.problem === 'invalid' ? 'age.invalid' : 'age.acceptNeeded') }) : null;
-      const go = el('button', { type: 'button', textContent: t('age.continue') });
-      go.addEventListener('click', () => answer({ kind: 'birth', year: Number(year.value), month: Number(month.value), day: Number(day.value), accepted: accept.checked }));
-      const actions = el('div', { className: 'stack' }, go);
-      if (screen.signIn) {
-        const signIn = el('button', { type: 'button', className: 'ghost', textContent: t('age.signIn') });
-        signIn.addEventListener('click', () => answer({ kind: 'signIn' }));
-        actions.append(signIn);
-      }
-      box.append(el('h2', { textContent: t('age.title') }), problem ?? '', row, check, actions);
-      return box;
+/** A modal screen: focus goes inside it and stays there while it is open, and returns to the page when it closes. */
+function showScreen(options: LookOptions, texts: UiTexts, screen: UiScreen): UiDialog {
+  const { root, remove } = layer(options);
+  const before = document.activeElement as HTMLElement | null;
+  let settle: (a: UiAnswer) => void = () => undefined;
+  const answer = new Promise<UiAnswer>((resolve) => (settle = resolve));
+  const box = drawScreen(screen, texts, (a) => settle(a));
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  const shell = el('div', { className: 'kw backdrop' }, box);
+  shell.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(box.querySelectorAll<HTMLElement>('button:not(:disabled), select, input, textarea, a'));
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && root.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && root.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
     }
-    case 'terms': {
-      const go = el('button', { type: 'button', textContent: t('terms.accept') });
-      go.addEventListener('click', () => answer({ kind: 'accept' }));
-      const box = card();
-      box.append(el('h2', { textContent: t('terms.title') }), el('p', {}, ...sentence(texts, 'terms.body', legal(screen.termsUrl, screen.privacyUrl))), go);
-      return box;
-    }
-    case 'underage': {
-      const go = el('button', { type: 'button', textContent: t('underage.play') });
-      go.addEventListener('click', () => answer({ kind: 'offline' }));
-      const box = card();
-      box.append(el('h2', { textContent: t('underage.title') }), el('p', { textContent: t('underage.body') }), go);
-      return box;
-    }
-    case 'conflict': {
-      let picked: 0 | 1 = screen.cards[0].newer ? 0 : 1;
-      const cards = screen.cards.map((c) => saveCard(c, texts));
-      const mark = () => cards.forEach((c, i) => c.setAttribute('aria-pressed', String(i === picked)));
-      cards.forEach((c, i) =>
-        c.addEventListener('click', () => {
-          picked = i as 0 | 1;
-          mark();
-        }),
-      );
-      mark();
-      const keep = el('button', { type: 'button', textContent: t('conflict.keep') });
-      keep.addEventListener('click', () => answer({ kind: 'keep', card: picked }));
-      const box = card(true);
-      box.append(el('h2', { textContent: t('conflict.title', { slot: screen.slot }) }), el('p', { textContent: t('conflict.body') }), el('div', { className: 'saves' }, ...cards), keep);
-      return box;
-    }
-    case 'error': {
-      const actions = el('div', { className: 'stack' });
-      if (screen.retry) {
-        const retry = el('button', { type: 'button', textContent: t('error.retry') });
-        retry.addEventListener('click', () => answer({ kind: 'retry' }));
-        actions.append(retry);
-      }
-      const keepPlaying = el('button', { type: 'button', className: screen.retry ? 'ghost' : '', textContent: t('error.continue') });
-      keepPlaying.addEventListener('click', () => answer({ kind: 'continue' }));
-      actions.append(keepPlaying);
-      const box = card();
-      box.append(el('h2', { textContent: t('error.title') }), el('div', { className: 'problem', role: 'alert', textContent: screen.message }), actions);
-      return box;
-    }
-    case 'crash': {
-      const text = el('textarea', { maxLength: 4000, placeholder: t('crash.placeholder'), value: screen.text });
-      text.setAttribute('aria-label', t('crash.title'));
-      const cancel = el('button', { type: 'button', className: 'ghost', textContent: t('crash.cancel') });
-      const send = el('button', { type: 'button', textContent: t('crash.send'), disabled: !screen.text.trim() });
-      text.addEventListener('input', () => (send.disabled = !text.value.trim()));
-      cancel.addEventListener('click', () => answer({ kind: 'continue' }));
-      send.addEventListener('click', () => answer({ kind: 'send', text: text.value }));
-      const problem = screen.problem ? el('div', { className: 'problem', role: 'alert', textContent: screen.problem }) : null;
-      const box = card();
-      box.append(el('h2', { textContent: t('crash.title') }), problem ?? '', text, el('p', { className: 'note', textContent: t('crash.note') }), el('div', { className: 'row' }, cancel, send));
-      return box;
-    }
-  }
+  });
+  root.append(shell);
+  box.querySelector<HTMLElement>('textarea, select, button')?.focus();
+  return {
+    answer,
+    close() {
+      remove();
+      before?.focus?.();
+    },
+  };
 }
 
 /** The page's elements for the screens: one modal at a time, focus inside it while it is open. */
@@ -209,72 +152,9 @@ export function domHost(options: { texts?: UiTexts; scale?: number; theme?: UiTh
   const host: UiHost = {
     announcements: (screen) => announcementWindow(drawing, screen),
     announcementInbox: (screen, opened) => announcementInbox(drawing, screen, opened),
-    show(screen: UiScreen): UiDialog {
-      const { root, remove } = layer(options);
-      const before = document.activeElement as HTMLElement | null;
-      let settle: (a: UiAnswer) => void = () => undefined;
-      const answer = new Promise<UiAnswer>((resolve) => (settle = resolve));
-      const box = draw(screen, texts, (a) => settle(a));
-      box.setAttribute('role', 'dialog');
-      box.setAttribute('aria-modal', 'true');
-      const shell = el('div', { className: 'kw backdrop' }, box);
-      shell.addEventListener('keydown', (event) => {
-        if (event.key !== 'Tab') return;
-        const focusable = Array.from(box.querySelectorAll<HTMLElement>('button:not(:disabled), select, input, textarea, a'));
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (event.shiftKey && root.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && root.activeElement === last) {
-          event.preventDefault();
-          first?.focus();
-        }
-      });
-      root.append(shell);
-      box.querySelector<HTMLElement>('textarea, select, button')?.focus();
-      return {
-        answer,
-        close() {
-          remove();
-          before?.focus?.();
-        },
-      };
-    },
-    remind() {
-      const { root, remove } = layer(options);
-      const t = (key: UiTextKey) => textFor(texts, key);
-      let settle: (a: 'link' | 'later') => void = () => undefined;
-      const answer = new Promise<'link' | 'later'>((resolve) => (settle = resolve));
-      const later = el('button', { type: 'button', className: 'ghost', textContent: t('reminder.later') });
-      const link = el('button', { type: 'button', textContent: t('reminder.link') });
-      later.addEventListener('click', () => settle('later'));
-      link.addEventListener('click', () => settle('link'));
-      const timer = setTimeout(() => settle('later'), 20_000);
-      root.append(el('div', { className: 'kw toast', role: 'status' }, el('p', {}, el('strong', { textContent: t('reminder.title') }), t('reminder.body')), el('div', { className: 'actions' }, later, link)));
-      void answer.then(() => {
-        clearTimeout(timer);
-        remove();
-      });
-      return { answer, close: () => settle('later') };
-    },
-    askCrash() {
-      const { root, remove } = layer(options);
-      const t = (key: UiTextKey) => textFor(texts, key);
-      let settle: (a: 'tell' | 'later') => void = () => undefined;
-      const answer = new Promise<'tell' | 'later'>((resolve) => (settle = resolve));
-      const later = el('button', { type: 'button', className: 'ghost', textContent: t('crashPrompt.later') });
-      const tell = el('button', { type: 'button', textContent: t('crashPrompt.tell') });
-      later.addEventListener('click', () => settle('later'));
-      tell.addEventListener('click', () => settle('tell'));
-      const timer = setTimeout(() => settle('later'), 20_000);
-      root.append(el('div', { className: 'kw toast', role: 'status' }, el('p', {}, el('strong', { textContent: t('crashPrompt.title') }), t('crashPrompt.body')), el('div', { className: 'actions' }, later, tell)));
-      void answer.then(() => {
-        clearTimeout(timer);
-        remove();
-      });
-      return { answer, close: () => settle('later') };
-    },
+    show: (screen) => showScreen(options, texts, screen),
+    remind: () => cornerPrompt(options, texts, { title: 'reminder.title', body: 'reminder.body', later: 'reminder.later', yes: 'reminder.link' }, 'link'),
+    askCrash: () => cornerPrompt(options, texts, { title: 'crashPrompt.title', body: 'crashPrompt.body', later: 'crashPrompt.later', yes: 'crashPrompt.tell' }, 'tell'),
     notice(text: string) {
       const { root, remove } = layer(options);
       root.append(el('div', { className: 'kw toast brief', role: 'status' }, el('p', {}, el('strong', { textContent: text }))));

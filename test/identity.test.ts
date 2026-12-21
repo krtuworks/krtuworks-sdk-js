@@ -139,6 +139,49 @@ test('a refresh refused as account_merged signs out and keeps the player waiting
   assert.deepEqual(await identity.waitingOwners(), ['pw_guest_aaaaaaaaaaaa']);
 });
 
+test('a refresh refused as account_deleted for an account tells the app with the subject, and the note comes before the stored tokens go (control: a guest signs in again with its key; a refused note keeps the tokens)', async () => {
+  for (const mode of ['account', 'account note refused', 'guest'] as const) {
+    const server = new FakeServer();
+    guestRoutes(server);
+    const base = memoryStore();
+    let deny = false;
+    const store = {
+      get: (key: string) => base.get(key),
+      set: async (key: string, value: unknown) => {
+        if (deny && key.endsWith(':erasing')) throw new Error('refused');
+        await base.set(key, value);
+      },
+      delete: (key: string) => base.delete(key),
+      keys: (prefix: string) => base.keys(prefix),
+    } as typeof base;
+    const { identity } = identityOn(server, store);
+    await identity.signInAsGuest({ birthDate: '2000-01-01', acceptedTerms: 'TERMS:v1 PRIVACY:v2' });
+    if (mode !== 'guest') await base.set('krtu:buried.test.web:tokens', { ...(await base.get<Record<string, unknown>>('krtu:buried.test.web:tokens')), kind: 'account' });
+    deny = mode === 'account note refused';
+    server.on('POST', '/oidc/token', (call) =>
+      call.form!.get('grant_type') === 'refresh_token' ? { status: 400, json: { error: 'invalid_grant', error_description: 'account_deleted' } } : { json: tokenAnswer('pw_guest_aaaaaaaaaaaa') },
+    );
+    const heard: Array<{ type: string; reason?: string; subject?: string }> = [];
+    identity.onChange((c) => heard.push(c as never));
+    if (mode === 'guest') {
+      await identity.accessToken(true);
+      assert.ok(identity.player, 'a guest whose refresh fails signs in again with its key');
+      assert.deepEqual(heard, []);
+      continue;
+    }
+    await assert.rejects(identity.accessToken(true), (e: unknown) => isKrtuworksError(e, 'account_deleted'));
+    assert.equal(identity.player, null);
+    assert.deepEqual(heard, [{ type: 'signed_out', reason: 'account_deleted', subject: 'pw_guest_aaaaaaaaaaaa' }], 'the app is told once, with the subject');
+    if (mode === 'account') {
+      assert.deepEqual(await base.get('krtu:buried.test.web:erasing'), ['pw_guest_aaaaaaaaaaaa']);
+      assert.equal(await base.get('krtu:buried.test.web:tokens'), undefined);
+    } else {
+      assert.equal(await base.get('krtu:buried.test.web:erasing'), undefined);
+      assert.ok(await base.get('krtu:buried.test.web:tokens'), 'the identity stays when the note could not be written');
+    }
+  }
+});
+
 test('a frozen app keeps the tokens (control: a revoked one signs a guest in again with its key)', async () => {
   const server = new FakeServer();
   guestRoutes(server);
